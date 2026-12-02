@@ -1,0 +1,21 @@
+// Public Firebase web config. Safe to commit: access is controlled by
+// Firebase Auth + security rules, not by hiding this.
+export const firebaseConfig = {
+  apiKey: "AIzaSyBB4HrpEX-kyR702pPvZhvnf9YiseU-dSQ",
+  authDomain: "mt-rsvp-a5e2b.firebaseapp.com",
+  projectId: "mt-rsvp-a5e2b",
+  storageBucket: "mt-rsvp-a5e2b.firebasestorage.app",
+  messagingSenderId: "313505349824",
+  appId: "1:313505349824:web:e1182a3fb500153d40ad25",
+};
+
+export const FUNCTIONS_REGION = "us-central1";
+
+// Defaults. Site name and party size cap can be changed in Admin > Settings.
+export const DEFAULTS = {
+  siteName: "Philip Lee's Music Program",
+  partySizeMax: 4,
+  location: "Millennium Tower, 1 Franklin Street, Boston",
+  zoomOffsetMin: 30, // Zoom/program starts this long after doors
+  defaultLengthMin: 120, // used for calendar end time when no end is set
+};

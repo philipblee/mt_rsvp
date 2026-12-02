@@ -1,0 +1,9 @@
+node_modules/
+functions/node_modules/
+.firebase/
+*.log
+.runtimeconfig.json
+.secret.local
+.env
+.idea/
+__pycache__/

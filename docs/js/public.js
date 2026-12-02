@@ -1,0 +1,276 @@
+import {
+  collection, query, where, getDocs, getDoc, doc, addDoc, serverTimestamp,
+} from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
+import { httpsCallable } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-functions.js";
+import { db, functions } from "./firebase.js";
+import { DEFAULTS } from "./config.js";
+import { h, clear } from "./dom.js";
+import { fmtDate, timeWithLocal, toDate, viewerTz } from "./time.js";
+import { calendarInfo, googleUrl, outlookUrl, downloadIcs } from "./calendar.js";
+
+const app = document.getElementById("app");
+let settings = { ...DEFAULTS };
+
+init().catch((err) => {
+  console.error(err);
+  clear(app).append(h("p", { class: "error center" }, "Sorry, the programs couldn't load. Please refresh the page."));
+});
+
+async function init() {
+  try {
+    const s = await getDoc(doc(db, "settings", "site"));
+    if (s.exists()) settings = { ...settings, ...s.data() };
+  } catch { /* use defaults */ }
+  document.getElementById("site-name").textContent = settings.siteName;
+  document.title = settings.siteName;
+
+  const snap = await getDocs(query(collection(db, "events"), where("status", "==", "published")));
+  const events = snap.docs.map((d) => normalize(d.id, d.data()));
+  const now = Date.now();
+  const upcoming = events.filter((e) => !isPast(e, now)).sort((a, b) => a.startsAt - b.startsAt);
+  const past = events.filter((e) => isPast(e, now)).sort((a, b) => b.startsAt - a.startsAt);
+
+  clear(app);
+  if (upcoming.length) {
+    app.append(h("h2", { class: "section-title" }, upcoming.length > 1 ? "Coming up" : "Next program"));
+    upcoming.forEach((e) => app.append(eventCard(e, false)));
+  } else {
+    app.append(h("p", { class: "muted center" }, "The next program will be announced here soon."));
+  }
+  if (past.length) {
+    app.append(h("h2", { class: "section-title" }, "Past programs"));
+    past.forEach((e) => app.append(eventCard(e, true)));
+  }
+}
+
+function normalize(id, d) {
+  const startsAt = toDate(d.startsAt);
+  const zoomStartsAt = toDate(d.zoomStartsAt) || new Date(startsAt.getTime() + DEFAULTS.zoomOffsetMin * 60000);
+  return { id, ...d, startsAt, zoomStartsAt, endsAt: toDate(d.endsAt) };
+}
+
+function isPast(e, now) {
+  if (e.happened) return true;
+  const end = e.endsAt || new Date(e.zoomStartsAt.getTime() + 90 * 60000);
+  return end.getTime() < now;
+}
+
+function images(e) {
+  const imgs = [...(e.images || [])].sort((a, b) => (b.isCover - a.isCover) || ((a.sortOrder || 0) - (b.sortOrder || 0)));
+  if (!imgs.length && e.imageUrl) imgs.push({ url: e.imageUrl, caption: null, isCover: true });
+  return imgs;
+}
+
+function attendanceBadge(e) {
+  if (e.finalAttendance == null || e.finalAttendance === "") return null;
+  const txt = e.finalAttendanceHigh ? `${e.finalAttendance}–${e.finalAttendanceHigh} attended` : `${e.finalAttendance} attended`;
+  return h("span", { class: "badge" }, txt);
+}
+
+function eventCard(e, past) {
+  const imgs = images(e);
+  const cover = imgs[0];
+  const card = h("article", { class: "event-card" + (past ? " past" : " upcoming"), id: `e-${e.id}` });
+
+  if (cover && !past) card.append(h("img", { class: "cover", src: cover.url, alt: e.title, loading: "lazy" }));
+
+  const head = h("div", { class: "event-body" },
+    h("p", { class: "event-date" }, fmtDate(e.startsAt)),
+    h("h3", { class: "event-title" }, e.title),
+    e.theme ? h("p", { class: "event-theme" }, e.theme) : null,
+  );
+  card.append(head);
+
+  if (!past) {
+    head.append(h("ul", { class: "times" },
+      h("li", {}, h("strong", {}, "Doors & appetizers: "), timeWithLocal(e.startsAt)),
+      h("li", {}, h("strong", {}, "Program & Zoom: "), timeWithLocal(e.zoomStartsAt)),
+      h("li", {}, h("strong", {}, "Where: "), e.location || DEFAULTS.location, e.zoomEnabled ? " · or on Zoom" : ""),
+    ));
+  } else {
+    const b = attendanceBadge(e);
+    if (b) head.append(b);
+  }
+
+  if (past && e.recap) head.append(h("p", { class: "recap" }, e.recap));
+  if (e.description) head.append(collapsible(e.description, past));
+
+  if (past && imgs.length) head.append(gallery(imgs, e.title));
+
+  if (!past) {
+    if (e.rsvpsOpen) head.append(rsvpSection(e));
+    else head.append(h("p", { class: "muted" }, "RSVPs are not open yet."));
+  }
+  return card;
+}
+
+function collapsible(text, startCollapsed) {
+  const p = h("p", { class: "description" + (startCollapsed ? " clamped" : "") }, text);
+  if (!startCollapsed || text.length < 280) { p.classList.remove("clamped"); return p; }
+  const btn = h("button", { class: "link-btn", type: "button" }, "Read more");
+  btn.addEventListener("click", () => {
+    p.classList.toggle("clamped");
+    btn.textContent = p.classList.contains("clamped") ? "Read more" : "Show less";
+  });
+  return h("div", {}, p, btn);
+}
+
+function gallery(imgs, title) {
+  const g = h("div", { class: "gallery" });
+  imgs.forEach((im) => {
+    const t = h("button", { class: "thumb", type: "button", "aria-label": im.caption || title },
+      h("img", { src: im.url, alt: im.caption || title, loading: "lazy" }));
+    t.addEventListener("click", () => openLightbox(im, title));
+    g.append(t);
+  });
+  return g;
+}
+
+function openLightbox(im, title) {
+  const lb = document.getElementById("lightbox");
+  lb.querySelector("img").src = im.url;
+  lb.querySelector("img").alt = im.caption || title;
+  lb.querySelector(".lightbox-caption").textContent = im.caption || "";
+  lb.hidden = false;
+  const close = () => { lb.hidden = true; };
+  lb.onclick = (ev) => { if (ev.target === lb || ev.target.classList.contains("lightbox-close")) close(); };
+  document.onkeydown = (ev) => { if (ev.key === "Escape") close(); };
+}
+
+// ---------- RSVP ----------
+
+function rsvpSection(e) {
+  const wrap = h("section", { class: "rsvp" });
+  const open = h("button", { class: "btn primary big", type: "button" }, "RSVP");
+  open.addEventListener("click", () => { open.remove(); wrap.append(rsvpForm(e, wrap)); });
+  wrap.append(open);
+  return wrap;
+}
+
+function rsvpForm(e, wrap) {
+  const max = Number(settings.partySizeMax) || DEFAULTS.partySizeMax;
+  const sizeOpts = Array.from({ length: max }, (_, i) => h("option", { value: i + 1 }, String(i + 1)));
+  const err = h("p", { class: "error", role: "alert" });
+
+  const form = h("form", { class: "rsvp-form", novalidate: true },
+    h("div", { class: "row2" },
+      field("First name", h("input", { name: "firstName", autocomplete: "given-name", required: true, maxlength: 40 })),
+      field("Last name", h("input", { name: "lastName", autocomplete: "family-name", required: true, maxlength: 40 })),
+    ),
+    h("fieldset", { class: "mode" },
+      h("legend", {}, "How will you join?"),
+      h("label", { class: "choice" }, h("input", { type: "radio", name: "mode", value: "in-person", checked: true }),
+        h("span", {}, h("strong", {}, "In person"), h("small", {}, ` doors ${timeWithLocal(e.startsAt)}`))),
+      e.zoomEnabled
+        ? h("label", { class: "choice" }, h("input", { type: "radio", name: "mode", value: "zoom" }),
+          h("span", {}, h("strong", {}, "Zoom"), h("small", {}, ` starts ${timeWithLocal(e.zoomStartsAt)}`)))
+        : h("p", { class: "muted small" }, "Zoom isn't offered for this program."),
+    ),
+    h("div", { class: "row2" },
+      field("Party size", h("select", { name: "partySize" }, sizeOpts)),
+      field("Phone (optional)", h("input", { name: "phone", type: "tel", autocomplete: "tel", maxlength: 30 })),
+    ),
+    field("Email", h("input", { name: "email", type: "email", autocomplete: "email", required: true, maxlength: 120 }),
+      "We'll send your confirmation and reminders here."),
+    h("label", { class: "check" }, h("input", { type: "checkbox", name: "optIn", checked: true }),
+      h("span", {}, "Keep me posted about future programs")),
+    // Honeypot: humans never see or fill this.
+    h("div", { class: "hp", "aria-hidden": "true" }, h("label", {}, "Website", h("input", { name: "website", tabindex: "-1", autocomplete: "off" }))),
+    err,
+    h("button", { class: "btn primary big", type: "submit" }, "Send RSVP"),
+  );
+
+  form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    err.textContent = "";
+    const f = new FormData(form);
+    if (f.get("website")) return; // bot
+    const data = {
+      eventId: e.id,
+      firstName: String(f.get("firstName") || "").trim(),
+      lastName: String(f.get("lastName") || "").trim(),
+      partySize: parseInt(f.get("partySize"), 10),
+      mode: f.get("mode") === "zoom" ? "zoom" : "in-person",
+      email: String(f.get("email") || "").trim().toLowerCase(),
+      phone: String(f.get("phone") || "").trim() || null,
+      optIn: f.get("optIn") === "on",
+      timeZone: viewerTz(),
+      source: "web",
+      createdBy: "guest",
+      attended: false,
+      createdAt: serverTimestamp(),
+    };
+    if (!data.firstName || !data.lastName) return (err.textContent = "Please enter your first and last name.");
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(data.email)) return (err.textContent = "Please enter a valid email address.");
+    if (!(data.partySize >= 1 && data.partySize <= max)) return (err.textContent = `Party size must be 1 to ${max}.`);
+
+    const btn = form.querySelector("button[type=submit]");
+    btn.disabled = true; btn.textContent = "Sending…";
+    let ref;
+    try {
+      ref = await addDoc(collection(db, "rsvps"), data);
+    } catch (e2) {
+      console.error(e2);
+      btn.disabled = false; btn.textContent = "Send RSVP";
+      err.textContent = "Sorry, that didn't go through. Please try again in a moment.";
+      return;
+    }
+    let zoomLink = "";
+    if (data.mode === "zoom") {
+      try {
+        const res = await httpsCallable(functions, "getZoomLink")({ eventId: e.id, rsvpId: ref.id });
+        zoomLink = res.data.zoomLink || "";
+      } catch (e3) { console.warn("getZoomLink failed", e3); }
+    }
+    clear(wrap).append(confirmation(e, data, ref.id, zoomLink));
+    wrap.scrollIntoView({ behavior: "smooth", block: "start" });
+  });
+  return form;
+}
+
+function field(label, input, hint) {
+  return h("label", { class: "field" }, h("span", { class: "label" }, label), input, hint ? h("small", { class: "muted" }, hint) : null);
+}
+
+function confirmation(e, d, rsvpId, zoomLink) {
+  const zoom = d.mode === "zoom";
+  const start = zoom ? e.zoomStartsAt : e.startsAt;
+  const cal = calendarInfo(e, d.mode, zoomLink);
+  const box = h("div", { class: "confirm" },
+    h("h4", {}, `Thanks, ${d.firstName}! You're on the list.`),
+    h("p", {}, `${e.title} · ${fmtDate(start)}`),
+    h("p", {}, zoom ? `Zoom starts at ${timeWithLocal(start)}.` : `Doors and appetizers at ${timeWithLocal(start)}. Appetizers run about the first 30 minutes, and the program starts at ${timeWithLocal(e.zoomStartsAt)}.`),
+    h("p", {}, `Party of ${d.partySize}${zoom ? " on Zoom" : ` · ${e.location || DEFAULTS.location}`}`),
+  );
+
+  if (zoom) {
+    if (zoomLink) {
+      const copy = h("button", { class: "btn", type: "button" }, "Copy link");
+      copy.addEventListener("click", async () => {
+        try { await navigator.clipboard.writeText(zoomLink); copy.textContent = "Copied!"; } catch { copy.textContent = "Copy failed"; }
+      });
+      box.append(
+        h("div", { class: "zoom-box" },
+          h("p", { class: "small muted" }, "Your Zoom link"),
+          h("p", { class: "zoom-link" }, zoomLink),
+          h("div", { class: "btn-row" }, h("a", { class: "btn primary", href: zoomLink, target: "_blank", rel: "noopener" }, "Open Zoom"), copy),
+        ),
+        h("p", { class: "small" }, "The link is also in your confirmation email, so you can find it later."),
+      );
+    } else {
+      box.append(h("p", {}, "Your Zoom RSVP is in. The confirmation email will include the Zoom link."));
+    }
+  }
+
+  const ics = h("button", { class: "btn", type: "button" }, "Download .ics");
+  ics.addEventListener("click", () => downloadIcs(cal, `${rsvpId}@mt-rsvp`));
+  box.append(
+    h("p", { class: "small muted" }, "Add to your calendar:"),
+    h("div", { class: "btn-row" },
+      h("a", { class: "btn", href: googleUrl(cal), target: "_blank", rel: "noopener" }, "Google"),
+      h("a", { class: "btn", href: outlookUrl(cal), target: "_blank", rel: "noopener" }, "Outlook"),
+      ics),
+    h("p", { class: "small muted" }, `A confirmation is on its way to ${d.email}. We'll also send reminders the day before and a few hours before (you can unsubscribe from those). If it doesn't arrive, check your spam folder.`),
+  );
+  return box;
+}

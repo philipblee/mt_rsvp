@@ -1,0 +1,72 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function isAdmin() {
+      return signedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+    function maxParty() {
+      return exists(/databases/$(database)/documents/settings/site)
+        ? get(/databases/$(database)/documents/settings/site).data.get('partySizeMax', 4)
+        : 4;
+    }
+    function eventAcceptsRsvp(d) {
+      let ev = get(/databases/$(database)/documents/events/$(d.eventId)).data;
+      return ev.status == 'published'
+        && ev.rsvpsOpen == true
+        && (d.mode == 'in-person' || ev.get('zoomEnabled', false) == true);
+    }
+    function validGuestRsvp() {
+      let d = request.resource.data;
+      return d.keys().hasOnly(['eventId','firstName','lastName','partySize','mode','email','phone',
+                               'optIn','timeZone','source','createdBy','attended','createdAt'])
+        && d.keys().hasAll(['eventId','firstName','lastName','partySize','mode','email',
+                            'source','createdBy','attended','createdAt'])
+        && d.eventId is string && d.eventId.size() > 0 && d.eventId.size() <= 64
+        && d.firstName is string && d.firstName.size() > 0 && d.firstName.size() <= 40
+        && d.lastName is string && d.lastName.size() > 0 && d.lastName.size() <= 40
+        && d.partySize is int && d.partySize >= 1 && d.partySize <= maxParty()
+        && d.mode in ['in-person', 'zoom']
+        && d.email is string && d.email.size() <= 120
+        && d.email.matches('^[^@\\s]+@[^@\\s]+[.][^@\\s]+$')
+        && (!('phone' in d) || d.phone == null || (d.phone is string && d.phone.size() <= 30))
+        && (!('optIn' in d) || d.optIn is bool)
+        && (!('timeZone' in d) || (d.timeZone is string && d.timeZone.size() <= 64))
+        && d.source == 'web'
+        && d.createdBy == 'guest'
+        && d.attended == false
+        && d.createdAt == request.time
+        && eventAcceptsRsvp(d);
+    }
+
+    match /events/{eventId} {
+      allow read: if resource.data.status == 'published' || isAdmin();
+      allow write: if isAdmin();
+    }
+
+    match /eventSecrets/{eventId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /rsvps/{rsvpId} {
+      allow create: if validGuestRsvp() || isAdmin();
+      allow read, update, delete: if isAdmin();
+    }
+
+    match /settings/{id} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /admins/{uid} {
+      allow read: if isAdmin() || (signedIn() && request.auth.uid == uid);
+      allow write: if false; // add admins in the Firebase console
+    }
+
+    match /unsubscribes/{key} {
+      allow read: if isAdmin();
+      allow write: if false; // Cloud Functions only
+    }
+  }
+}

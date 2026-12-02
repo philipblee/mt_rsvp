@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Admin · Music Program</title>
+  <link rel="stylesheet" href="../css/app.css">
+  <link rel="stylesheet" href="../css/admin.css">
+</head>
+<body class="admin">
+  <header class="admin-bar">
+    <a class="brand" href="./">Admin</a>
+    <nav id="nav" hidden>
+      <button data-tab="events" class="tab active">Events</button>
+      <button data-tab="mailing" class="tab">Mailing list</button>
+      <button data-tab="settings" class="tab">Settings</button>
+    </nav>
+    <span class="spacer"></span>
+    <a href="../" class="small" target="_blank">View site</a>
+    <button id="signout" class="btn small" hidden>Sign out</button>
+  </header>
+  <main id="admin-app" class="admin-main">
+    <p class="muted center">Loading…</p>
+  </main>
+  <script type="module" src="../js/admin.js"></script>
+</body>
+</html>
