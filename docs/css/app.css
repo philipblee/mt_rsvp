@@ -97,3 +97,7 @@ fieldset.mode legend { font-weight: 600; font-size: .92rem; padding: 0 4px; }
 .confirm p { margin: .35rem 0; }
 .zoom-box { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin: 10px 0; }
 .zoom-link { word-break: break-all; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: .9rem; margin: 0; }
+
+/* Returning guest: name/email/phone are filled in and folded away */
+.rsvp-form.known .idf { display: none; }
+.rsvp-form .welcome { margin: 0 0 4px; }

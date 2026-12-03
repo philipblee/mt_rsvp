@@ -1,5 +1,5 @@
 const { onCall, onRequest, HttpsError } = require("firebase-functions/v2/https");
-const { onDocumentCreated } = require("firebase-functions/v2/firestore");
+const { onDocumentCreated, onDocumentWritten } = require("firebase-functions/v2/firestore");
 const { onSchedule } = require("firebase-functions/v2/scheduler");
 const { defineSecret } = require("firebase-functions/params");
 const { setGlobalOptions } = require("firebase-functions/v2");
@@ -8,7 +8,9 @@ const admin = require("firebase-admin");
 const { FieldValue } = require("firebase-admin/firestore");
 const crypto = require("crypto");
 
-const { buildMessage, send, unsubUrl, unsubToken, emailKey, escHtml } = require("./lib/mail");
+const {
+  buildMessage, buildInvite, send, unsubUrl, unsubToken, emailKey, escHtml, rsvpToken, manageUrl, inviteUrl, siteUrl,
+} = require("./lib/mail");
 const { importMeetup } = require("./lib/meetup");
 const { eventTimes } = require("./lib/calendar");
 
@@ -24,6 +26,10 @@ const MAIL_SECRETS = [GMAIL_USER, GMAIL_APP_PASSWORD, UNSUB_SECRET];
 
 const ZOOM_LINK_TTL_MS = 15 * 60 * 1000;
 const H = 3600 * 1000;
+const newToken = () => crypto.randomBytes(16).toString("base64url");
+function sameToken(a, b) {
+  return typeof a === "string" && a.length === b.length && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
+}
 
 async function isAdmin(uid) {
   if (!uid) return false;
@@ -40,7 +46,7 @@ async function isUnsubscribed(email) {
   return (await db.doc(`unsubscribes/${emailKey(email)}`).get()).exists;
 }
 
-// Sends one email for an RSVP. kind: ack | reminder24 | reminder3
+// Sends one email for an RSVP. kind: ack | updated | reminder24 | reminder3
 async function sendRsvpMail(kind, rsvpId, rsvp, ev, settings) {
   if (!rsvp.email) return false;
   let zoomLink = "";
@@ -50,7 +56,8 @@ async function sendRsvpMail(kind, rsvpId, rsvp, ev, settings) {
   }
   const secret = UNSUB_SECRET.value();
   const unsubscribeUrl = unsubUrl(rsvp.email, secret);
-  const msg = buildMessage({ kind, ev, rsvp, rsvpId, zoomLink, settings, unsubscribeUrl });
+  const manageLink = manageUrl(rsvpId, secret, settings);
+  const msg = buildMessage({ kind, ev, rsvp, rsvpId, zoomLink, settings, unsubscribeUrl, manageLink });
   await send({
     to: rsvp.email, msg, settings, unsubscribeUrl,
     gmailUser: GMAIL_USER.value(), gmailPass: GMAIL_APP_PASSWORD.value(),
@@ -190,4 +197,172 @@ exports.importMeetupEvent = onCall({ timeoutSeconds: 30 }, async (req) => {
   } catch (e) {
     throw new HttpsError("failed-precondition", e.message);
   }
+});
+
+// ---------- Personal invite link: ?g=<token> fills in the guest's details ----------
+exports.getGuest = onCall(async (req) => {
+  const token = req.data && req.data.token;
+  if (typeof token !== "string" || token.length < 16 || token.length > 64) throw new HttpsError("invalid-argument", "Bad link");
+  const q = await db.collection("people").where("token", "==", token).limit(1).get();
+  if (q.empty) throw new HttpsError("not-found", "This invite link isn't valid any more.");
+  const p = q.docs[0].data();
+  return { firstName: p.firstName || "", lastName: p.lastName || "", email: p.email, phone: p.phone || "" };
+});
+
+// ---------- Guest changes or cancels their own RSVP (link in every email) ----------
+exports.manageRsvp = onCall({ secrets: MAIL_SECRETS }, async (req) => {
+  const { rsvpId, token, action } = req.data || {};
+  if (typeof rsvpId !== "string" || !rsvpId || rsvpId.length > 64 || !["get", "update", "cancel"].includes(action)) {
+    throw new HttpsError("invalid-argument", "Bad request");
+  }
+  if (!sameToken(token, rsvpToken(rsvpId, UNSUB_SECRET.value()))) throw new HttpsError("permission-denied", "This link isn't valid.");
+  const ref = db.doc(`rsvps/${rsvpId}`);
+  const snap = await ref.get();
+  if (!snap.exists) throw new HttpsError("not-found", "This RSVP has been cancelled.");
+  const r = snap.data();
+  const evSnap = await db.doc(`events/${r.eventId}`).get();
+  if (!evSnap.exists) throw new HttpsError("not-found", "This program is no longer listed.");
+  const ev = evSnap.data();
+  const settings = await getSettings();
+  const max = Number(settings.partySizeMax) || 4;
+  const t = eventTimes(ev);
+  const closed = !!ev.happened || Date.now() > t.zoom.getTime();
+
+  if (action === "get") {
+    return {
+      firstName: r.firstName, mode: r.mode, partySize: r.partySize, partySizeMax: max, closed,
+      event: {
+        id: r.eventId, title: ev.title || "", theme: ev.theme || "", location: ev.location || "",
+        startsAt: t.doors.getTime(), zoomStartsAt: t.zoom.getTime(), zoomEnabled: !!ev.zoomEnabled,
+      },
+    };
+  }
+  if (closed) throw new HttpsError("failed-precondition", "This program has already started, so the RSVP can't be changed here. Just reply to your confirmation email.");
+
+  if (action === "cancel") {
+    await ref.delete();
+    logger.info("guest cancelled RSVP", { rsvpId, eventId: r.eventId });
+    return { ok: true };
+  }
+
+  const mode = req.data.mode === "zoom" ? "zoom" : "in-person";
+  const partySize = Number(req.data.partySize);
+  if (!Number.isInteger(partySize) || partySize < 1 || partySize > max) throw new HttpsError("invalid-argument", `Party size must be 1 to ${max}.`);
+  if (mode === "zoom" && !ev.zoomEnabled) throw new HttpsError("failed-precondition", "Zoom isn't offered for this program.");
+  if (mode === r.mode && partySize === r.partySize) return { ok: true, changed: false };
+  await ref.update({ mode, partySize, updatedAt: FieldValue.serverTimestamp(), updatedBy: "guest" });
+  try {
+    await sendRsvpMail("updated", rsvpId, { ...r, mode, partySize }, ev, settings);
+  } catch (e) {
+    logger.error("update email failed", { rsvpId, err: e.message });
+  }
+  return { ok: true, changed: true };
+});
+
+// ---------- Admin: email invitations with personal RSVP buttons ----------
+async function ensureToken(ref, person) {
+  if (person.token) return person.token;
+  const token = newToken();
+  await ref.set({ token }, { merge: true });
+  return token;
+}
+
+exports.sendInvites = onCall({ secrets: MAIL_SECRETS, timeoutSeconds: 540 }, async (req) => {
+  if (!(await isAdmin(req.auth && req.auth.uid))) throw new HttpsError("permission-denied", "Admins only");
+  const { eventId, mode } = req.data || {}; // mode: "preview" | "test" | "send"
+  if (typeof eventId !== "string" || !eventId || eventId.length > 64) throw new HttpsError("invalid-argument", "eventId required");
+  const evSnap = await db.doc(`events/${eventId}`).get();
+  if (!evSnap.exists) throw new HttpsError("not-found", "Event not found");
+  const ev = evSnap.data();
+  if (mode !== "test" && (ev.status !== "published" || !ev.rsvpsOpen || ev.happened)) {
+    throw new HttpsError("failed-precondition", "Publish the event and open RSVPs before sending invites.");
+  }
+  const settings = await getSettings();
+  const secret = UNSUB_SECRET.value();
+  const mail = (to, person, token) => {
+    const links = {
+      inPerson: inviteUrl(settings, { token, eventId, mode: "in-person" }),
+      zoom: ev.zoomEnabled ? inviteUrl(settings, { token, eventId, mode: "zoom" }) : null,
+      page: siteUrl(settings),
+    };
+    const unsubscribeUrl = unsubUrl(to, secret);
+    const msg = buildInvite({ ev, person, settings, links, unsubscribeUrl });
+    return send({ to, msg, settings, unsubscribeUrl, gmailUser: GMAIL_USER.value(), gmailPass: GMAIL_APP_PASSWORD.value() });
+  };
+
+  if (mode === "test") {
+    const to = req.auth.token && req.auth.token.email;
+    if (!to) throw new HttpsError("failed-precondition", "Your account has no email address.");
+    const ref = db.doc(`people/${emailKey(to)}`);
+    const ps = await ref.get();
+    const person = ps.exists ? ps.data() : { firstName: "" };
+    const token = ps.exists ? await ensureToken(ref, person) : null;
+    try { await mail(to, person, token); } catch (e) { throw new HttpsError("internal", `Email failed: ${e.message}`); }
+    return { sent: 1, to };
+  }
+
+  const [people, unsubs, rsvps] = await Promise.all([
+    db.collection("people").get(),
+    db.collection("unsubscribes").get(),
+    db.collection("rsvps").where("eventId", "==", eventId).get(),
+  ]);
+  const unsub = new Set(unsubs.docs.map((d) => d.data().email));
+  const going = new Set(rsvps.docs.map((d) => (d.data().email || "").toLowerCase()).filter(Boolean));
+  let alreadyInvited = 0, alreadyRsvpd = 0;
+  const todo = [];
+  for (const d of people.docs) {
+    const p = d.data();
+    if (!p.email || !p.optIn || unsub.has(p.email)) continue;
+    if (going.has(p.email)) { alreadyRsvpd++; continue; }
+    if ((p.invitedEvents || []).includes(eventId)) { alreadyInvited++; continue; }
+    todo.push(d);
+  }
+  if (mode !== "send") return { count: todo.length, alreadyInvited, alreadyRsvpd };
+
+  const LIMIT = 400; // Gmail allows ~500 a day
+  let sent = 0; const failed = [];
+  for (const d of todo.slice(0, LIMIT)) {
+    const p = d.data();
+    try {
+      const token = await ensureToken(d.ref, p);
+      await mail(p.email, p, token);
+      await d.ref.set({ invitedEvents: FieldValue.arrayUnion(eventId) }, { merge: true });
+      sent++;
+    } catch (e) {
+      logger.error("invite failed", { person: d.id, err: e.message });
+      failed.push(p.email);
+    }
+  }
+  return { sent, failed, remaining: Math.max(0, todo.length - LIMIT) };
+});
+
+// ---------- People list: one record per email, kept in sync with RSVPs ----------
+exports.syncPerson = onDocumentWritten("rsvps/{rsvpId}", async (event) => {
+  const before = event.data.before.exists ? event.data.before.data() : null;
+  const after = event.data.after.exists ? event.data.after.data() : null;
+  const r = after || before;
+  if (!r || !r.email) return;
+  const ref = db.doc(`people/${emailKey(r.email)}`);
+  const update = { email: r.email.trim().toLowerCase(), updatedAt: FieldValue.serverTimestamp() };
+  if (!after) {
+    // RSVP deleted: drop it from this person's history.
+    update.rsvpEvents = FieldValue.arrayRemove(r.eventId);
+    update.attendedEvents = FieldValue.arrayRemove(r.eventId);
+    if ((await ref.get()).exists) await ref.set(update, { merge: true }); // don't recreate someone you removed
+    return;
+  }
+  if (!before) {
+    // New RSVP: latest name/phone wins; web RSVPs record the opt-in choice.
+    if (r.firstName) update.firstName = r.firstName;
+    if (r.lastName) update.lastName = r.lastName;
+    if (r.phone) update.phone = r.phone;
+    if (r.source === "web" && typeof r.optIn === "boolean") update.optIn = r.optIn;
+    update.rsvpEvents = FieldValue.arrayUnion(r.eventId);
+    update.lastRsvpAt = FieldValue.serverTimestamp();
+  }
+  update.attendedEvents = after.attended ? FieldValue.arrayUnion(r.eventId) : FieldValue.arrayRemove(r.eventId);
+  const snap = await ref.get();
+  if (!snap.exists) { update.createdAt = FieldValue.serverTimestamp(); update.addedBy = "rsvp"; if (update.optIn === undefined) update.optIn = false; }
+  if (!snap.exists || !snap.data().token) update.token = newToken();
+  await ref.set(update, { merge: true });
 });

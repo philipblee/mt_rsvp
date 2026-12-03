@@ -64,6 +64,10 @@ service cloud.firestore {
       allow write: if false; // add admins in the Firebase console
     }
 
+    match /people/{key} {
+      allow read, write: if isAdmin();
+    }
+
     match /unsubscribes/{key} {
       allow read: if isAdmin();
       allow write: if false; // Cloud Functions only

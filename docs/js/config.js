@@ -14,6 +14,7 @@ export const FUNCTIONS_REGION = "us-central1";
 // Defaults. Site name and party size cap can be changed in Admin > Settings.
 export const DEFAULTS = {
   siteName: "Philip Lee's Music Program",
+  siteUrl: "https://philipblee.github.io/mt_rsvp/", // used for invite links
   partySizeMax: 4,
   location: "Millennium Tower, 1 Franklin Street, Boston",
   zoomOffsetMin: 30, // Zoom/program starts this long after doors
