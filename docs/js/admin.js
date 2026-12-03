@@ -816,7 +816,7 @@ async function showPeople() {
     h("div", { class: "grid2" }, f.firstName, f.lastName), h("div", { class: "grid2" }, f.email, f.phone), h("div", { class: "grid2" }, f.group, f.notes),
     f.withName, namesList, pastField,
     h("label", { class: "check" }, f.optIn, h("span", {}, "OK to email announcements")),
-    h("p", { class: "small muted" }, "Email or phone is required, except for a plus-one: fill in \"Plus-one of\" and they come along on that person's RSVP, with their own attendance check-off. No email yet? Add their phone and use Text. When they RSVP from your link, the email they enter is saved here."),
+    h("p", { class: "small muted" }, "Only a name is required. Add a phone to use Text, or an email for invite emails. For a plus-one, fill in \"Plus-one of\" and they come along on that person's RSVP, with their own attendance check-off. When someone RSVPs from your link, the email they enter is saved here."),
     msg, save);
   // Save stays grey until something is typed.
   const textFields = ["firstName", "lastName", "email", "phone", "notes", "group", "withName"];
@@ -831,7 +831,7 @@ async function showPeople() {
     const withText = f.withName.value.trim();
     const mainP = withText ? people.find((x) => x.id !== editingId && normName(personName(x)) === normName(withText)) : null;
     if (withText && !mainP) { msg.className = "small error"; msg.textContent = `No one named "${withText}" in People. Pick a name from the list.`; return; }
-    if (!email && !phone && !mainP && !(editingId && people.find((x) => x.id === editingId && !x.email && !x.phone))) { msg.className = "small error"; msg.textContent = "Add an email or a phone number."; return; }
+    if (!email && !phone && !f.firstName.value.trim() && !f.lastName.value.trim()) { msg.className = "small error"; msg.textContent = "Add at least a name."; return; }
     // People with an email are keyed by it (so RSVPs match up); phone-only people get a random id.
     const id = email ? await emailKey(email)
       : editingId || "p_" + [...crypto.getRandomValues(new Uint8Array(10))].map((x) => x.toString(16).padStart(2, "0")).join("");
