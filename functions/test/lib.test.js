@@ -43,7 +43,7 @@ test("in-person email has no zoom link; zoom email does", () => {
   const zm = buildMessage({ kind: "reminder3", ev, rsvp: { firstName: "Bo", mode: "zoom", partySize: 1, timeZone: "America/New_York" }, rsvpId: "r2", zoomLink: "https://zoom.us/j/123", settings });
   assert.ok(zm.html.includes("https://zoom.us/j/123"));
   assert.match(zm.text, /Zoom starts: Wednesday, December 16, 2026 at 6:30 PM ET\n/);
-  assert.match(zm.attachments[0].content, /DTSTART:20261216T233000Z/);
+  assert.match(zm.attachments[0].content, /DTSTART;TZID=America\/New_York:20261216T183000/);
 });
 
 test("html escaping", () => {

@@ -16,11 +16,24 @@ export function calendarInfo(ev, mode, zoomLink = "") {
   return { title: ev.title, start, end, location, details, url: mode === "zoom" ? zoomLink : "" };
 }
 
+const VTIMEZONE = [
+  "BEGIN:VTIMEZONE", "TZID:America/New_York",
+  "BEGIN:DAYLIGHT", "TZOFFSETFROM:-0500", "TZOFFSETTO:-0400", "TZNAME:EDT", "DTSTART:19700308T020000", "RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU", "END:DAYLIGHT",
+  "BEGIN:STANDARD", "TZOFFSETFROM:-0400", "TZOFFSETTO:-0500", "TZNAME:EST", "DTSTART:19701101T020000", "RRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU", "END:STANDARD",
+  "END:VTIMEZONE",
+];
+// Wall-clock time in New York, e.g. 20261216T180000 (so calendars show the event in ET, not GMT)
+function etStamp(d) {
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hourCycle: "h23",
+    year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" })
+    .formatToParts(d).map((x) => [x.type, x.value]));
+  return `${p.year}${p.month}${p.day}T${p.hour}${p.minute}${p.second}`;
+}
 function stamp(d) { return d.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, ""); }
 
 export function googleUrl(c) {
   const q = new URLSearchParams({
-    action: "TEMPLATE", text: c.title, dates: `${stamp(c.start)}/${stamp(c.end)}`,
+    action: "TEMPLATE", text: c.title, dates: `${stamp(c.start)}/${stamp(c.end)}`, ctz: "America/New_York",
     details: c.details, location: c.location,
   });
   return `https://calendar.google.com/calendar/render?${q}`;
@@ -45,8 +58,9 @@ function fold(line) {
 export function icsText(c, uid) {
   const lines = [
     "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//MT Music Program//RSVP//EN", "CALSCALE:GREGORIAN", "METHOD:PUBLISH",
+    ...VTIMEZONE,
     "BEGIN:VEVENT",
-    `UID:${uid}`, `DTSTAMP:${stamp(new Date())}`, `DTSTART:${stamp(c.start)}`, `DTEND:${stamp(c.end)}`,
+    `UID:${uid}`, `DTSTAMP:${stamp(new Date())}`, `DTSTART;TZID=America/New_York:${etStamp(c.start)}`, `DTEND;TZID=America/New_York:${etStamp(c.end)}`,
     `SUMMARY:${esc(c.title)}`, `DESCRIPTION:${esc(c.details)}`, `LOCATION:${esc(c.location)}`,
     ...(c.url ? [`URL:${c.url}`] : []),
     "END:VEVENT", "END:VCALENDAR",
