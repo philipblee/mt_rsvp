@@ -213,11 +213,22 @@ async function showEvent(id, opts = {}) {
   const imgWrap = h("div", { class: "images" });
   const fileInput = h("input", { type: "file", accept: "image/*", multiple: true });
   const uploadMsg = h("p", { class: "small muted" });
+  // For an existing event, photo changes save right away, so a replaced flyer can't be lost by forgetting "Save".
+  async function persistImages(note) {
+    images.forEach((im, i) => (im.sortOrder = i));
+    if (images.length && !images.some((x) => x.isCover)) images[0].isCover = true;
+    if (isNew) { uploadMsg.textContent = `${note} It will be saved when you create the event.`; return; }
+    const cover = images.find((x) => x.isCover);
+    try {
+      await updateDoc(doc(db, "events", eventId), { images, imageUrl: cover ? cover.url : null, updatedAt: serverTimestamp() });
+      uploadMsg.className = "small ok-note"; uploadMsg.textContent = `${note} Saved. The site shows it right away.`;
+    } catch (e) { uploadMsg.className = "small error"; uploadMsg.textContent = `Couldn't save the photo change: ${e.message}`; }
+  }
   function renderImages() {
     clear(imgWrap);
     images.forEach((im, i) => {
       const cover = h("label", { class: "check small" }, h("input", { type: "radio", name: "cover", checked: !!im.isCover }), "Cover");
-      cover.querySelector("input").addEventListener("change", () => { images.forEach((x, j) => (x.isCover = j === i)); });
+      cover.querySelector("input").addEventListener("change", () => { images.forEach((x, j) => (x.isCover = j === i)); persistImages("Cover photo changed."); });
       const cap = h("input", { value: im.caption || "", placeholder: "Caption" });
       cap.addEventListener("input", () => (im.caption = cap.value || null));
       const del = h("button", { class: "btn small danger", type: "button" }, "Remove");
@@ -225,6 +236,7 @@ async function showEvent(id, opts = {}) {
         images.splice(i, 1);
         if (images.length && !images.some((x) => x.isCover)) images[0].isCover = true;
         renderImages();
+        persistImages("Photo removed.");
       });
       imgWrap.append(h("div", { class: "img-item" }, h("img", { src: im.url, alt: "" }), cover, cap, del));
     });
@@ -233,19 +245,19 @@ async function showEvent(id, opts = {}) {
   fileInput.addEventListener("change", async () => {
     const files = [...fileInput.files];
     for (const [n, file] of files.entries()) {
-      uploadMsg.textContent = `Uploading ${n + 1} of ${files.length}…`;
+      uploadMsg.className = "small muted"; uploadMsg.textContent = `Uploading ${n + 1} of ${files.length}…`;
       try {
         const blob = await shrink(file, 1600);
         const path = `event-images/${eventId}/${Date.now()}-${file.name.replace(/[^\w.-]/g, "_")}`;
         const r = sref(storage, path);
         await uploadBytes(r, blob, { contentType: blob.type || file.type });
         const url = await getDownloadURL(r);
-        images.push({ url, caption: null, isCover: images.length === 0, sortOrder: images.length });
+        images.push({ url, caption: null, isCover: !images.some((x) => x.isCover), sortOrder: images.length });
       } catch (e) { uploadMsg.textContent = `Upload failed: ${e.message}`; return; }
     }
-    uploadMsg.textContent = "Uploaded. Remember to save.";
     fileInput.value = "";
     renderImages();
+    await persistImages(files.length > 1 ? "Photos uploaded." : "Photo uploaded.");
   });
 
   // ---- Save
@@ -610,7 +622,7 @@ async function showPeople() {
   let filter = "all";
   const search = h("input", { type: "search", placeholder: "Search name, email or phone" });
   const filters = h("div", { class: "filters" });
-  [["all", "Everyone"], ["email", "OK to email"], ["came", "Has attended"], ["never", "Never RSVP'd"]].forEach(([k, label]) => {
+  [["all", "Everyone"], ["email", "OK to email"], ["came", "Has attended"], ["never", "Never RSVP'd"], ["nocontact", "No phone or email"]].forEach(([k, label]) => {
     const c = h("button", { class: "chip" + (k === filter ? " on" : ""), type: "button" }, label);
     c.addEventListener("click", () => { filter = k; filters.querySelectorAll(".chip").forEach((x) => x.classList.toggle("on", x === c)); render(); });
     filters.append(c);
@@ -621,7 +633,8 @@ async function showPeople() {
   function visible() {
     const q = search.value.trim().toLowerCase();
     return people.filter((p) => {
-      if (q && !`${p.firstName || ""} ${p.lastName || ""} ${p.email || ""} ${p.phone || ""}`.toLowerCase().includes(q)) return false;
+      if (q && !`${p.firstName || ""} ${p.lastName || ""} ${p.email || ""} ${p.phone || ""} ${p.group || ""}`.toLowerCase().includes(q)) return false;
+      if (filter === "nocontact") return !p.email && !p.phone;
       if (filter === "email") return p.canEmail;
       if (filter === "came") return (p.attendedEvents || []).length > 0;
       if (filter === "never") return !(p.rsvpEvents || []).length;
@@ -636,8 +649,8 @@ async function showPeople() {
     if (!vis.length) list.append(h("li", { class: "muted small" }, people.length ? "No matches." : "No one yet. RSVPs with an email appear here automatically, or add someone below."));
     vis.forEach((p) => {
       const rs = (p.rsvpEvents || []).length, came = (p.attendedEvents || []).length;
-      const status = !p.email ? "no email yet" : p.unsubscribed ? "unsubscribed" : p.optIn ? "OK to email" : "not opted in";
-      const meta = [p.email, p.phone, status, rs ? `${rs} RSVP${rs > 1 ? "s" : ""}, came ${came}` : "never RSVP'd"].filter(Boolean).join(" · ");
+      const status = !p.email && !p.phone ? "no phone or email yet" : !p.email ? "no email yet" : p.unsubscribed ? "unsubscribed" : p.optIn ? "OK to email" : "not opted in";
+      const meta = [p.group, p.email, p.phone, status, rs ? `${rs} RSVP${rs > 1 ? "s" : ""}, came ${came}` : "never RSVP'd"].filter(Boolean).join(" · ");
       const link = h("button", { class: "btn small", type: "button", title: "Personal link that fills in their details. Paste it into a text or email." }, "Copy link");
       link.addEventListener("click", async () => {
         try { await navigator.clipboard.writeText(await personalLink(p)); link.textContent = "Copied!"; }
@@ -674,6 +687,7 @@ async function showPeople() {
     firstName: h("input", { placeholder: "First" }), lastName: h("input", { placeholder: "Last" }),
     email: h("input", { type: "email", placeholder: "Email" }), phone: h("input", { type: "tel", placeholder: "Phone (for texting)" }),
     notes: h("input", { placeholder: "Notes (e.g. how you know them)" }),
+    group: h("input", { placeholder: "Unit or group (e.g. 1604, Family, Friends 3)" }),
     optIn: h("input", { type: "checkbox", checked: true }),
   };
   const msg = h("p", { class: "small" });
@@ -684,11 +698,11 @@ async function showPeople() {
     editingId = p.id;
     formTitle.textContent = `Edit ${p.firstName || p.email || p.phone}`;
     f.firstName.value = p.firstName || ""; f.lastName.value = p.lastName || ""; f.email.value = p.email || "";
-    f.phone.value = p.phone || ""; f.notes.value = p.notes || ""; f.optIn.checked = !!p.optIn;
+    f.phone.value = p.phone || ""; f.notes.value = p.notes || ""; f.group.value = p.group || ""; f.optIn.checked = !!p.optIn;
     form.scrollIntoView({ behavior: "smooth" });
   }
   const form = h("form", { class: "form panel" }, formTitle,
-    h("div", { class: "grid2" }, f.firstName, f.lastName), h("div", { class: "grid2" }, f.email, f.phone), f.notes,
+    h("div", { class: "grid2" }, f.firstName, f.lastName), h("div", { class: "grid2" }, f.email, f.phone), h("div", { class: "grid2" }, f.group, f.notes),
     h("label", { class: "check" }, f.optIn, h("span", {}, "OK to email announcements")),
     h("p", { class: "small muted" }, "Email or phone is required. No email yet? Add their phone and use Text. When they RSVP from your link, the email they enter is saved here."),
     msg, save);
@@ -705,7 +719,7 @@ async function showPeople() {
     const existing = people.find((x) => x.id === id) || null;
     const data = {
       email: email || null, firstName: f.firstName.value.trim(), lastName: f.lastName.value.trim(), phone: phone || null,
-      notes: f.notes.value.trim(), optIn: f.optIn.checked, updatedAt: serverTimestamp(),
+      notes: f.notes.value.trim(), group: f.group.value.trim() || null, optIn: f.optIn.checked, updatedAt: serverTimestamp(),
       ...(existing || prev ? {} : { createdAt: serverTimestamp(), addedBy: "admin" }),
     };
     try {
@@ -732,9 +746,9 @@ async function showPeople() {
   const dl = h("button", { class: "btn primary", type: "button" }, "Download CSV (shown)");
   dl.addEventListener("click", () => {
     const q = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
-    const rows = visible().map((p) => [p.firstName, p.lastName, p.email, p.phone, p.canEmail ? "yes" : "no",
+    const rows = visible().map((p) => [p.firstName, p.lastName, p.group, p.email, p.phone, p.canEmail ? "yes" : "no",
       (p.rsvpEvents || []).length, (p.attendedEvents || []).length, [...new Set(p.rsvpEvents || [])].map((id) => titles[id] || id).join("; "), p.notes].map(q).join(","));
-    const csv = ["First,Last,Email,Phone,OK to email,RSVPs,Attended,Programs,Notes", ...rows].join("\r\n");
+    const csv = ["First,Last,Unit/group,Email,Phone,OK to email,RSVPs,Attended,Programs,Notes", ...rows].join("\r\n");
     const a = h("a", { href: URL.createObjectURL(new Blob([csv], { type: "text/csv" })), download: "people.csv" });
     document.body.append(a); a.click(); a.remove();
   });
@@ -744,13 +758,160 @@ async function showPeople() {
     try { await navigator.clipboard.writeText(emails); copy.textContent = "Copied!"; } catch { copy.textContent = "Copy failed"; }
   });
 
+  const importPanel = buildImport();
+
   clear(root).append(
     h("div", { class: "panel" }, count,
-      h("p", { class: "small muted" }, "Everyone with an email: filled in automatically from RSVPs, plus anyone you add. \Text\" opens Messages on your phone with an invite and their personal link (it fills in their details). \"Copy link\" copies just the link. To email everyone about a program, use Invite people on the event."),
+      h("p", { class: "small muted" }, "Filled in automatically from RSVPs, plus anyone you add or import. \"Text\" opens Messages on your phone with an invite and their personal link (it fills in their details). \"Copy link\" copies just the link. To email everyone about a program, use Invite people on the event."),
       h("div", { class: "btn-row" }, dl, copy),
       h("div", { class: "field" }, search), filters, list),
-    form);
+    form, importPanel);
   render();
+
+  // ---- Import: paste your invite list, then optionally match phone contacts (.vcf) by name.
+  function buildImport() {
+    const norm = (x) => String(x || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
+    const fullName = (p) => norm(`${p.firstName || ""} ${p.lastName || ""}`);
+    const plusOne = /\b(guest|wife|husband|husb|mom|dad|mother|father|son|daughter|friend|partner)\b|'s\b/i;
+    const newId = () => "p_" + [...crypto.getRandomValues(new Uint8Array(10))].map((x) => x.toString(16).padStart(2, "0")).join("");
+
+    // Step 1: paste
+    const ta = h("textarea", { rows: 8, placeholder: "Paste from your sheet: select the Name and Unit columns (or Count, Name, Unit), copy, and paste here." });
+    const prevBtn = h("button", { class: "btn", type: "button" }, "Preview");
+    const preview = h("div", {});
+    const imMsg = h("p", { class: "small" });
+    prevBtn.addEventListener("click", () => {
+      const existing = new Set(people.map(fullName));
+      const seen = new Set();
+      const rows = [];
+      for (const line of ta.value.split(/\r?\n/)) {
+        let cols = line.split("\t").map((c) => c.trim());
+        if (cols.length > 1 && /^\d+$/.test(cols[0])) cols = cols.slice(1); // drop the Count column
+        const name = (cols[0] || "").replace(/\s+/g, " ").trim();
+        if (!name || /^(name|count)$/i.test(name)) continue;
+        const group = (cols[1] || "").trim();
+        const key = norm(name);
+        const dup = existing.has(key) || seen.has(key);
+        seen.add(key);
+        const po = plusOne.test(name);
+        rows.push({ name, group: group === "?" ? "" : group, dup, po, on: !dup && !po });
+      }
+      clear(preview);
+      if (!rows.length) { imMsg.className = "small error"; imMsg.textContent = "Nothing to import. Paste the Name (and Unit) columns first."; return; }
+      const list = h("ul", { class: "rsvp-list" });
+      rows.forEach((r) => {
+        const cb = h("input", { type: "checkbox", checked: r.on });
+        cb.addEventListener("change", () => { r.on = cb.checked; upd(); });
+        const why = r.dup ? "already in People" : r.po ? "looks like a plus-one, unticked" : "";
+        list.append(h("li", { class: "rsvp-row" }, h("label", { class: "check" }, cb, h("span", {}, h("strong", {}, r.name), r.group ? ` · ${r.group}` : "")),
+          why ? h("span", { class: "small muted" }, why) : null));
+      });
+      const go = h("button", { class: "btn primary", type: "button" });
+      const upd = () => { go.textContent = `Import ${rows.filter((r) => r.on).length} people`; };
+      upd();
+      go.addEventListener("click", async () => {
+        const pick = rows.filter((r) => r.on);
+        if (!pick.length) return;
+        go.disabled = true;
+        try {
+          for (let i = 0; i < pick.length; i += 400) {
+            const b = writeBatch(db);
+            pick.slice(i, i + 400).forEach((r) => {
+              const [first, ...rest] = r.name.split(" ");
+              const rec = { firstName: first, lastName: rest.join(" "), group: r.group || null, email: null, phone: null, notes: "", optIn: true,
+                rsvpEvents: [], attendedEvents: [], addedBy: "import", createdAt: serverTimestamp(), updatedAt: serverTimestamp() };
+              const id = newId();
+              b.set(doc(db, "people", id), rec);
+              people.push({ ...rec, id, unsubscribed: false, canEmail: false });
+            });
+            await b.commit();
+          }
+          people.sort((x, y) => `${x.lastName || ""} ${x.firstName || ""}`.localeCompare(`${y.lastName || ""} ${y.firstName || ""}`));
+          imMsg.className = "small ok-note"; imMsg.textContent = `Imported ${pick.length}. Next: add phone numbers (step 2) or use Copy link for each person.`;
+          clear(preview); ta.value = ""; render();
+        } catch (e) { imMsg.className = "small error"; imMsg.textContent = e.message; go.disabled = false; }
+      });
+      preview.append(h("p", { class: "small muted" }, `${rows.length} rows. Untick anyone you don't want. Plus-ones like "Dante Wife" are unticked; you can invite them through the main person.`), list, h("div", { class: "btn-row" }, go));
+    });
+
+    // Step 2: phone contacts (.vcf). Parsed here in your browser; only matched people get updated.
+    const vcf = h("input", { type: "file", accept: ".vcf,text/vcard,text/x-vcard" });
+    const vPrev = h("div", {});
+    vcf.addEventListener("change", async () => {
+      const file = vcf.files[0]; if (!file) return;
+      const text = (await file.text()).replace(/\r?\n[ \t]/g, ""); // unfold long lines
+      const cards = text.split(/BEGIN:VCARD/i).slice(1).map((c) => {
+        const lines = c.split(/\r?\n/);
+        const val = (re) => lines.filter((l) => re.test(l)).map((l) => l.slice(l.indexOf(":") + 1).trim()).filter(Boolean);
+        let fn = val(/^FN[;:]/i)[0] || "";
+        if (!fn) { const n = (val(/^N[;:]/i)[0] || "").split(";"); fn = `${n[1] || ""} ${n[0] || ""}`.trim(); }
+        const tels = lines.filter((l) => /^(item\d+\.)?TEL[;:]/i.test(l));
+        const cell = tels.find((l) => /CELL|IPHONE|MOBILE/i.test(l)) || tels[0];
+        const phone = cell ? cell.slice(cell.indexOf(":") + 1).replace(/^tel:/i, "").trim() : "";
+        const email = (val(/^(item\d+\.)?EMAIL[;:]/i)[0] || "").toLowerCase();
+        return { fn: fn.replace(/\\,/g, ","), key: norm(fn), first: norm(fn).split(" ")[0], phone, email };
+      }).filter((c) => c.key && (c.phone || c.email));
+      const byFull = new Map(); const byFirst = new Map();
+      cards.forEach((c) => { byFull.set(c.key, [...(byFull.get(c.key) || []), c]); byFirst.set(c.first, [...(byFirst.get(c.first) || []), c]); });
+      const matches = [];
+      for (const p of people) {
+        if (p.phone && p.email) continue;
+        const k = fullName(p); if (!k) continue;
+        let c = null; let sure = false;
+        if ((byFull.get(k) || []).length === 1) { c = byFull.get(k)[0]; sure = true; }
+        else if (!p.lastName && (byFirst.get(k) || []).length === 1) c = byFirst.get(k)[0]; // first name only: a guess
+        if (!c) continue;
+        const add = { phone: !p.phone && c.phone ? c.phone : null, email: !p.email && c.email && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(c.email) ? c.email : null };
+        if (add.phone || add.email) matches.push({ p, c, add, sure, on: sure });
+      }
+      clear(vPrev);
+      if (!matches.length) { vPrev.append(h("p", { class: "small muted" }, `Read ${cards.length} contacts. No new matches by name.`)); return; }
+      const list = h("ul", { class: "rsvp-list" });
+      matches.forEach((m) => {
+        const cb = h("input", { type: "checkbox", checked: m.on });
+        cb.addEventListener("change", () => { m.on = cb.checked; });
+        list.append(h("li", { class: "rsvp-row" }, h("label", { class: "check" }, cb,
+          h("span", {}, h("strong", {}, `${m.p.firstName || ""} ${m.p.lastName || ""}`.trim()), m.p.group ? ` · ${m.p.group}` : "",
+            h("br"), h("span", { class: "small muted" }, `from contact "${m.c.fn}": ${[m.add.phone, m.add.email].filter(Boolean).join(", ")}${m.sure ? "" : " (first-name guess, check it)"}`)))));
+      });
+      const apply = h("button", { class: "btn primary", type: "button" }, "Add these numbers and emails");
+      apply.addEventListener("click", async () => {
+        apply.disabled = true;
+        let n = 0;
+        for (const m of matches.filter((x) => x.on)) {
+          try {
+            const data = { updatedAt: serverTimestamp() };
+            if (m.add.phone) data.phone = m.add.phone;
+            if (m.add.email) data.email = m.add.email;
+            if (m.add.email && m.p.id.startsWith("p_")) {
+              // Move to the email key so future RSVPs from this email match this person.
+              const id = await emailKey(m.add.email);
+              const { id: _i, unsubscribed: _u, canEmail: _c, ...old } = m.p;
+              await setDoc(doc(db, "people", id), { ...old, ...data }, { merge: true });
+              await deleteDoc(doc(db, "people", m.p.id));
+              Object.assign(m.p, data, { id });
+            } else {
+              await setDoc(doc(db, "people", m.p.id), data, { merge: true });
+              Object.assign(m.p, data);
+            }
+            m.p.canEmail = !!m.p.email && !!m.p.optIn && !unsub.has(m.p.email);
+            n++;
+          } catch (e) { console.error(e); }
+        }
+        clear(vPrev).append(h("p", { class: "small ok-note" }, `Updated ${n} ${n === 1 ? "person" : "people"}. Nothing else from your contacts was saved.`));
+        vcf.value = ""; render();
+      });
+      vPrev.append(h("p", { class: "small muted" }, `Read ${cards.length} contacts and found ${matches.length} matches. Exact full-name matches are ticked; first-name-only guesses are not.`), list, h("div", { class: "btn-row" }, apply));
+    });
+
+    return h("details", { class: "panel" }, h("summary", { style: { cursor: "pointer", fontWeight: 600 } }, "Import your invite list"),
+      h("h3", {}, "1. Paste your list"),
+      h("p", { class: "small muted" }, "In your Google Sheet, select the Name and Unit columns (rows of people only), copy, and paste below. Each person becomes a People record with their unit or group. Use Copy link to send their personal RSVP link from your own phone."),
+      ta, h("div", { class: "btn-row" }, prevBtn), imMsg, preview,
+      h("h3", {}, "2. Fill in phone numbers and emails from your contacts (optional)"),
+      h("p", { class: "small muted" }, "Export your contacts as a vCard (.vcf) file and choose it here. It's read only inside this page: only people already on your list who match by name get a phone or email added. Nothing else from your contacts is saved."),
+      vcf, vPrev);
+  }
 }
 
 // ---------------- View-only (concierge) ----------------
