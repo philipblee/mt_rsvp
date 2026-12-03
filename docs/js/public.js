@@ -47,6 +47,15 @@ async function init() {
   const past = events.filter((e) => isPast(e, now)).sort((a, b) => b.startsAt - a.startsAt);
 
   clear(app);
+  const guest = loadGuest();
+  if (guest) {
+    const notYou = h("button", { class: "link-btn", type: "button" }, `Not ${guest.firstName}?`);
+    notYou.addEventListener("click", () => { forgetGuest(); location.reload(); });
+    app.append(h("div", { class: "welcome-banner" },
+      h("strong", {}, `Welcome back, ${guest.firstName}!`), " ",
+      upcoming.some((e) => e.rsvpsOpen) ? "Tap RSVP below. Your details are already filled in. " : "",
+      notYou));
+  }
   if (upcoming.length) {
     app.append(h("h2", { class: "section-title" }, upcoming.length > 1 ? "Coming up" : "Next program"));
     upcoming.forEach((e) => app.append(eventCard(e, false)));
