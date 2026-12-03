@@ -693,7 +693,16 @@ async function showPeople() {
   function renderGrid(vis) {
     clear(gridBox);
     if (!pastEvs.length) { gridBox.append(h("p", { class: "muted small" }, "No past programs yet.")); return; }
-    const head = h("tr", {}, h("th", {}, "Name"), pastEvs.map((e) => h("th", { title: e.title }, shortDate(e.startsAt), h("div", { class: "small muted" }, e.title.length > 14 ? e.title.slice(0, 13) + "…" : e.title))));
+    // Running count of ticks per program (everyone, not just the filtered rows), next to the room count if you entered one.
+    const tally = pastEvs.map((e) => h("div", { class: "tally" }));
+    const paintTally = () => pastEvs.forEach((e, i) => {
+      const n = people.filter((p) => (p.attendedEvents || []).includes(e.id)).length;
+      const room = e.finalAttendance != null ? (e.finalAttendanceHigh ? `${e.finalAttendance}–${e.finalAttendanceHigh}` : String(e.finalAttendance)) : null;
+      tally[i].textContent = room ? `${n} of ${room}` : `${n} ticked`;
+      tally[i].title = room ? `${n} people ticked; room count ${room}` : `${n} people ticked`;
+    });
+    paintTally();
+    const head = h("tr", {}, h("th", {}, "Name"), pastEvs.map((e, i) => h("th", { title: e.title }, shortDate(e.startsAt), h("div", { class: "small muted" }, e.title.length > 14 ? e.title.slice(0, 13) + "…" : e.title), tally[i])));
     const body = vis.map((p) => {
       const cells = pastEvs.map((e) => {
         const cb = h("input", { type: "checkbox", checked: (p.attendedEvents || []).includes(e.id), title: `${personName(p)} came to ${e.title}` });
@@ -701,7 +710,7 @@ async function showPeople() {
           cb.disabled = true;
           try {
             await setDoc(doc(db, "people", p.id), { attendedEvents: cb.checked ? arrayUnion(e.id) : arrayRemove(e.id), updatedAt: serverTimestamp() }, { merge: true });
-            const set = new Set(p.attendedEvents || []); if (cb.checked) set.add(e.id); else set.delete(e.id); p.attendedEvents = [...set];
+            const set = new Set(p.attendedEvents || []); if (cb.checked) set.add(e.id); else set.delete(e.id); p.attendedEvents = [...set]; paintTally();
           } catch (err) { cb.checked = !cb.checked; alertLike(err.message); }
           cb.disabled = false;
         });
