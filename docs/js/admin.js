@@ -677,7 +677,7 @@ async function showPeople() {
   let filter = "all";
   const search = h("input", { type: "search", placeholder: "Search name, email or phone" });
   const filters = h("div", { class: "filters" });
-  [["all", "Everyone"], ["email", "OK to email"], ["came", "Has attended"], ["never", "Never RSVP'd"], ["nocontact", "No phone or email"], ["plus", "Plus-ones"]].forEach(([k, label]) => {
+  [["all", "Everyone"], ["email", "OK to email"], ["came", "Has attended"], ["never", "Not on record yet"], ["nocontact", "No phone or email"], ["plus", "Plus-ones"]].forEach(([k, label]) => {
     const c = h("button", { class: "chip" + (k === filter ? " on" : ""), type: "button" }, label);
     c.addEventListener("click", () => { filter = k; filters.querySelectorAll(".chip").forEach((x) => x.classList.toggle("on", x === c)); render(); });
     filters.append(c);
@@ -693,7 +693,7 @@ async function showPeople() {
       if (filter === "plus") return !!mainOf(p, people);
       if (filter === "email") return p.canEmail;
       if (filter === "came") return (p.attendedEvents || []).length > 0;
-      if (filter === "never") return !(p.rsvpEvents || []).length;
+      if (filter === "never") return !(p.rsvpEvents || []).length && !(p.attendedEvents || []).length;
       return true;
     });
   }
@@ -709,7 +709,7 @@ async function showPeople() {
       const comps = main ? [] : companionsOf(p, people);
       const status = main ? `plus-one of ${personName(main)}` : !p.email && !p.phone ? "no phone or email yet" : !p.email ? "no email yet" : p.unsubscribed ? "unsubscribed" : p.optIn ? "OK to email" : "not opted in";
       const meta = [p.group, p.email, p.phone, status, comps.length ? `brings ${comps.map(personName).join(", ")}` : null,
-        main ? (came ? `came ${came}` : null) : rs ? `${rs} RSVP${rs > 1 ? "s" : ""}, came ${came}` : "never RSVP'd"].filter(Boolean).join(" · ");
+        rs ? `${rs} RSVP${rs > 1 ? "s" : ""}, came ${came}` : came ? `came ${came}` : main ? null : "not on record yet"].filter(Boolean).join(" · ");
       const link = h("button", { class: "btn small", type: "button", title: "Personal link that fills in their details. Paste it into a text or email." }, "Copy link");
       link.addEventListener("click", async () => {
         try { await navigator.clipboard.writeText(await personalLink(p)); link.textContent = "Copied!"; }
@@ -731,7 +731,9 @@ async function showPeople() {
         await deleteDoc(doc(db, "people", p.id));
         people = people.filter((x) => x.id !== p.id); render();
       });
-      const progs = [...new Set(p.rsvpEvents || [])].map((id) => titles[id]).filter(Boolean).join(", ");
+      const att = new Set(p.attendedEvents || []);
+      const progs = [...new Set([...(p.attendedEvents || []), ...(p.rsvpEvents || [])])].filter((id) => titles[id])
+        .map((id) => (att.has(id) ? `✓ ${titles[id]}` : titles[id])).join(", ");
       list.append(h("li", { class: "rsvp-row" },
         h("div", { class: "who" }, h("div", { class: "name" }, `${p.firstName || ""} ${p.lastName || ""}`.trim() || p.email || p.phone),
           h("div", { class: "meta" }, meta), progs ? h("div", { class: "meta" }, progs) : null,
@@ -750,6 +752,10 @@ async function showPeople() {
     optIn: h("input", { type: "checkbox", checked: true }),
     withName: h("input", { placeholder: "Plus-one of (main person's name, optional)", list: "people-names", autocomplete: "off" }),
   };
+  const pastEvs = evs.filter((e) => e.status === "published" && (e.happened || (e.startsAt && e.startsAt < new Date()))).sort((a, b) => a.startsAt - b.startsAt);
+  const pastBoxes = pastEvs.map((e) => ({ id: e.id, cb: h("input", { type: "checkbox" }) }));
+  const pastField = pastEvs.length ? h("div", { class: "field" }, h("div", { class: "small muted" }, "Came to (past programs you know they attended):"),
+    h("div", { class: "filters" }, pastBoxes.map((x, i) => h("label", { class: "check" }, x.cb, h("span", {}, pastEvs[i].title))))) : null;
   const namesList = h("datalist", { id: "people-names" });
   const fillNames = () => { clear(namesList); people.filter((x) => !mainOf(x, people)).forEach((x) => namesList.append(h("option", { value: personName(x) }))); };
   const msg = h("p", { class: "small" });
@@ -760,16 +766,23 @@ async function showPeople() {
     editingId = p.id;
     formTitle.textContent = `Edit ${p.firstName || p.email || p.phone}`;
     f.firstName.value = p.firstName || ""; f.lastName.value = p.lastName || ""; f.email.value = p.email || "";
+    updSave();
     f.phone.value = p.phone || ""; f.notes.value = p.notes || ""; f.group.value = p.group || ""; f.optIn.checked = !!p.optIn;
     const m = mainOf(p, people); f.withName.value = m ? personName(m) : p.withName || "";
+    pastBoxes.forEach((x) => { x.cb.checked = (p.attendedEvents || []).includes(x.id); });
     form.scrollIntoView({ behavior: "smooth" });
   }
   const form = h("form", { class: "form panel" }, formTitle,
     h("div", { class: "grid2" }, f.firstName, f.lastName), h("div", { class: "grid2" }, f.email, f.phone), h("div", { class: "grid2" }, f.group, f.notes),
-    f.withName, namesList,
+    f.withName, namesList, pastField,
     h("label", { class: "check" }, f.optIn, h("span", {}, "OK to email announcements")),
     h("p", { class: "small muted" }, "Email or phone is required, except for a plus-one: fill in \"Plus-one of\" and they come along on that person's RSVP, with their own attendance check-off. No email yet? Add their phone and use Text. When they RSVP from your link, the email they enter is saved here."),
     msg, save);
+  // Save stays grey until something is typed.
+  const textFields = ["firstName", "lastName", "email", "phone", "notes", "group", "withName"];
+  const updSave = () => { save.disabled = !editingId && !textFields.some((k) => f[k].value.trim()); };
+  textFields.forEach((k) => f[k].addEventListener("input", updSave));
+  updSave();
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const email = f.email.value.trim().toLowerCase();
@@ -788,6 +801,8 @@ async function showPeople() {
       email: email || null, firstName: f.firstName.value.trim(), lastName: f.lastName.value.trim(), phone: phone || null,
       notes: f.notes.value.trim(), group: f.group.value.trim() || null, optIn: f.optIn.checked, updatedAt: serverTimestamp(),
       withId: mainP ? mainP.id : null, withName: mainP ? personName(mainP) : null,
+      attendedEvents: [...new Set([...((prev || existing || {}).attendedEvents || []).filter((id) => !pastBoxes.some((x) => x.id === id)),
+        ...pastBoxes.filter((x) => x.cb.checked).map((x) => x.id)])],
       ...(existing || prev ? {} : { createdAt: serverTimestamp(), addedBy: "admin" }),
     };
     try {
@@ -806,9 +821,10 @@ async function showPeople() {
       people = [...people.filter((x) => x.id !== id && (!prev || x.id !== prev.id)), merged].sort((x, y) => `${x.lastName} ${x.firstName}`.localeCompare(`${y.lastName} ${y.firstName}`));
       msg.className = "small ok-note"; msg.textContent = existing || prev ? "Updated." : "Added.";
       Object.values(f).forEach((i) => { if (i.type === "checkbox") i.checked = true; else i.value = ""; });
+      pastBoxes.forEach((x) => { x.cb.checked = false; });
       formTitle.textContent = "Add a potential attendee";
       editingId = null;
-      render(); fillNames();
+      render(); fillNames(); updSave();
     } catch (err) { msg.className = "small error"; msg.textContent = err.message; }
   });
 
@@ -828,14 +844,81 @@ async function showPeople() {
   });
 
   const importPanel = buildImport();
+  const couplesPanel = buildCouples();
 
   clear(root).append(
     h("div", { class: "panel" }, count,
       h("p", { class: "small muted" }, "Filled in automatically from RSVPs, plus anyone you add or import. \"Text\" opens Messages on your phone with an invite and their personal link (it fills in their details). \"Copy link\" copies just the link. To email everyone about a program, use Invite people on the event."),
       h("div", { class: "btn-row" }, dl, copy),
       h("div", { class: "field" }, search), filters, list),
-    form, importPanel);
+    form, importPanel, couplesPanel);
   render(); fillNames();
+
+  // ---- Couples: suggest pairs to link, so one gets the invite and the other comes as their plus-one.
+  function buildCouples() {
+    const out = h("div", {});
+    const msg = h("p", { class: "small" });
+    const find = h("button", { class: "btn", type: "button" }, "Find couples");
+    const hasContact = (p) => (p.email ? 2 : 0) + (p.phone ? 1 : 0) + ((p.rsvpEvents || []).length ? 1 : 0);
+    find.addEventListener("click", () => {
+      clear(out); msg.textContent = "";
+      const solo = people.filter((p) => !mainOf(p, people) && !companionsOf(p, people).length);
+      const last = (p) => normName(p.lastName);
+      const pairs = []; const used = new Set();
+      const add = (a, b, why, on) => {
+        if (used.has(a.id) || used.has(b.id)) return;
+        used.add(a.id); used.add(b.id);
+        const [main, plus] = hasContact(b) > hasContact(a) ? [b, a] : [a, b];
+        pairs.push({ main, plus, why, on });
+      };
+      // 1) Same last name and same unit/group: very likely a couple. Ticked.
+      for (const a of solo) for (const b of solo)
+        if (a.id < b.id && a.group && a.group === b.group && last(a) && last(a) === last(b)) add(a, b, `same last name, ${a.group}`, true);
+      // 2) Exactly two people left in a unit/group: maybe a couple. Unticked.
+      const byGroup = new Map();
+      solo.filter((p) => p.group && !used.has(p.id)).forEach((p) => byGroup.set(p.group, [...(byGroup.get(p.group) || []), p]));
+      for (const [g, ps] of byGroup) if (ps.length === 2) add(ps[0], ps[1], `the only two in ${g}`, false);
+      // 3) Same last name, no group: unticked.
+      for (const a of solo) for (const b of solo)
+        if (a.id < b.id && !a.group && !b.group && last(a) && last(a) === last(b)) add(a, b, "same last name", false);
+      if (!pairs.length) { out.append(h("p", { class: "small muted" }, "No likely couples found.")); return; }
+      const list = h("ul", { class: "rsvp-list" });
+      const paint = () => {
+        clear(list);
+        pairs.forEach((pr) => {
+          const cb = h("input", { type: "checkbox", checked: pr.on });
+          cb.addEventListener("change", () => { pr.on = cb.checked; go.textContent = `Link ${pairs.filter((x) => x.on).length} couples`; });
+          const swap = h("button", { class: "btn small", type: "button", title: "Switch who gets the invite" }, "⇄ Switch");
+          swap.addEventListener("click", () => { [pr.main, pr.plus] = [pr.plus, pr.main]; paint(); });
+          list.append(h("li", { class: "rsvp-row" },
+            h("label", { class: "check" }, cb, h("span", {}, h("strong", {}, personName(pr.main)), " gets the invite, ", h("strong", {}, personName(pr.plus)), " comes as plus-one",
+              h("br"), h("span", { class: "small muted" }, pr.why))),
+            h("div", { class: "row-actions" }, swap)));
+        });
+      };
+      const go = h("button", { class: "btn primary", type: "button" }, `Link ${pairs.filter((x) => x.on).length} couples`);
+      go.addEventListener("click", async () => {
+        const pick = pairs.filter((x) => x.on); if (!pick.length) return;
+        go.disabled = true;
+        try {
+          for (let i = 0; i < pick.length; i += 400) {
+            const b = writeBatch(db);
+            pick.slice(i, i + 400).forEach((pr) => b.set(doc(db, "people", pr.plus.id), { withId: pr.main.id, withName: personName(pr.main), updatedAt: serverTimestamp() }, { merge: true }));
+            await b.commit();
+          }
+          pick.forEach((pr) => { pr.plus.withId = pr.main.id; pr.plus.withName = personName(pr.main); });
+          clear(out); msg.className = "small ok-note"; msg.textContent = `Linked ${pick.length} couples. To undo one, Edit the plus-one and clear "Plus-one of".`;
+          render(); fillNames();
+        } catch (e) { msg.className = "small error"; msg.textContent = e.message; go.disabled = false; }
+      });
+      paint();
+      out.append(h("p", { class: "small muted" }, `${pairs.length} possible couples. Same last name in the same unit is ticked; the others are guesses for you to check. The person with a phone or email gets the invite; use Switch to change that.`),
+        list, h("div", { class: "btn-row" }, go));
+    });
+    return h("details", { class: "panel" }, h("summary", { style: { cursor: "pointer", fontWeight: 600 } }, "Link couples"),
+      h("p", { class: "small muted" }, "Pairs up people on your list who look like couples. One gets the invite and the other becomes their plus-one, so they still get their own attendance check-off."),
+      h("div", { class: "btn-row" }, find), msg, out);
+  }
 
   // ---- Import: paste your invite list, then optionally match phone contacts (.vcf) by name.
   function buildImport() {
