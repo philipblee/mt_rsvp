@@ -78,7 +78,6 @@ main { max-width: 720px; margin: 0 auto; padding: 8px 16px; }
   box-shadow: 0 2px 10px rgba(0,0,0,.25);
 }
 .ribbon-dot { width: 8px; height: 8px; border-radius: 50%; background: #ffd36b; box-shadow: 0 0 8px #ffd36b; }
-.event-card.featured:not(:has(.cover)) .event-body { padding-top: 58px; }
 .event-card.featured .event-title { font-size: 1.8rem; }
 
 /* Clear break before the past programs */

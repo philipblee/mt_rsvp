@@ -59,10 +59,9 @@ async function init() {
       notYou));
   }
   if (upcoming.length) {
-    upcoming.forEach((e, i) => {
+    upcoming.forEach((e) => {
       const card = eventCard(e, false);
       card.classList.add("featured");
-      card.prepend(h("div", { class: "ribbon" }, h("span", { class: "ribbon-dot", "aria-hidden": "true" }), i === 0 ? "Next program" : "Coming up"));
       app.append(card);
     });
   } else {
