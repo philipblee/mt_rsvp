@@ -3,12 +3,14 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 import { httpsCallable } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-functions.js";
 import { db, functions } from "./firebase.js";
-import { DEFAULTS } from "./config.js";
+import { DEFAULTS, VERSION } from "./config.js";
 import { h, clear } from "./dom.js";
 import { fmtDate, timeWithLocal, toDate, viewerTz } from "./time.js";
 import { calendarInfo, googleUrl, outlookUrl, downloadIcs } from "./calendar.js";
 
 const app = document.getElementById("app");
+const verEl = document.getElementById("version");
+if (verEl) verEl.textContent = VERSION;
 let settings = { ...DEFAULTS };
 
 init().catch((err) => {
@@ -33,7 +35,7 @@ async function init() {
   if (params.get("g")) {
     try {
       const res = await httpsCallable(functions, "getGuest")({ token: params.get("g") });
-      saveGuest(res.data);
+      saveGuest({ ...res.data, token: params.get("g") });
     } catch (e) { console.warn("invite link not recognized", e); }
   }
   if (params.get("e")) autoOpen = { eventId: params.get("e"), mode: params.get("mode") === "zoom" ? "zoom" : "in-person" };
@@ -52,18 +54,22 @@ async function init() {
     const notYou = h("button", { class: "link-btn", type: "button" }, `Not ${guest.firstName}?`);
     notYou.addEventListener("click", () => { forgetGuest(); location.reload(); });
     app.append(h("div", { class: "welcome-banner" },
-      h("strong", {}, `Welcome back, ${guest.firstName}!`), " ",
-      upcoming.some((e) => e.rsvpsOpen) ? "Tap RSVP below. Your details are already filled in. " : "",
+      h("strong", {}, guest.email ? `Welcome back, ${guest.firstName}!` : `Hi ${guest.firstName}!`), " ",
+      upcoming.some((e) => e.rsvpsOpen) ? (guest.email ? "Tap RSVP below. Your details are already filled in. " : "Tap RSVP below to let me know you're coming. ") : "",
       notYou));
   }
   if (upcoming.length) {
-    app.append(h("h2", { class: "section-title" }, upcoming.length > 1 ? "Coming up" : "Next program"));
-    upcoming.forEach((e) => app.append(eventCard(e, false)));
+    upcoming.forEach((e, i) => {
+      const card = eventCard(e, false);
+      card.classList.add("featured");
+      card.prepend(h("div", { class: "ribbon" }, h("span", { class: "ribbon-dot", "aria-hidden": "true" }), i === 0 ? "Next program" : "Coming up"));
+      app.append(card);
+    });
   } else {
     app.append(h("p", { class: "muted center" }, "The next program will be announced here soon."));
   }
   if (past.length) {
-    app.append(h("h2", { class: "section-title" }, "Past programs"));
+    app.append(h("h2", { class: "section-divider" }, h("span", {}, "Past programs")));
     past.forEach((e) => app.append(eventCard(e, true)));
   }
   if (autoOpen) {
@@ -221,9 +227,11 @@ function rsvpForm(e, wrap) {
   const saved = loadGuest();
   if (saved) {
     for (const k of ["firstName", "lastName", "email", "phone"]) if (saved[k]) form.elements[k].value = saved[k];
+    if (saved.email) {
     const idFields = [form.elements.firstName.closest(".row2"), form.elements.email.closest(".field"), form.elements.phone.closest(".field")];
     idFields.forEach((el) => el.classList.add("idf"));
     form.classList.add("known");
+    }
     const edit = h("button", { class: "link-btn small", type: "button" }, "Edit details");
     edit.addEventListener("click", () => { form.classList.remove("known"); edit.remove(); });
     const notYou = h("button", { class: "link-btn small", type: "button" }, `Not ${saved.firstName}?`);
@@ -235,7 +243,9 @@ function rsvpForm(e, wrap) {
       form.elements.firstName.focus();
     });
     const welcome = h("p", { class: "welcome" },
-      "Welcome back! RSVP as ", h("strong", {}, `${saved.firstName} ${saved.lastName || ""}`.trim()), ` (${saved.email}). `, edit, " · ", notYou);
+      saved.email ? "Welcome back! RSVP as " : `Hi ${saved.firstName}! Just add your email below. `,
+      saved.email ? h("strong", {}, `${saved.firstName} ${saved.lastName || ""}`.trim()) : null, saved.email ? ` (${saved.email}). ` : "",
+      saved.email ? edit : null, saved.email ? " · " : "", notYou);
     form.prepend(welcome);
   }
 
@@ -259,6 +269,8 @@ function rsvpForm(e, wrap) {
       attended: false,
       createdAt: serverTimestamp(),
     };
+    const known = loadGuest();
+    if (known && known.token && known.firstName === data.firstName) data.guestToken = String(known.token).slice(0, 64);
     if (!data.firstName || !data.lastName) return (err.textContent = "Please enter your first and last name.");
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(data.email)) return (err.textContent = "Please enter a valid email address.");
     if (!(data.partySize >= 1 && data.partySize <= max)) return (err.textContent = `Party size must be 1 to ${max}.`);
@@ -274,7 +286,7 @@ function rsvpForm(e, wrap) {
       err.textContent = "Sorry, that didn't go through. Please try again in a moment.";
       return;
     }
-    saveGuest(data);
+    saveGuest({ ...data, token: known && known.token });
     let zoomLink = "";
     if (data.mode === "zoom") {
       try {
@@ -401,9 +413,9 @@ async function showManage(rsvpId, token) {
 // Remember a guest's details on their own device only (never sent anywhere else).
 const GUEST_KEY = "mt_rsvp_guest";
 function loadGuest() {
-  try { const g = JSON.parse(localStorage.getItem(GUEST_KEY) || "null"); return g && g.firstName && g.email ? g : null; } catch { return null; }
+  try { const g = JSON.parse(localStorage.getItem(GUEST_KEY) || "null"); return g && g.firstName ? g : null; } catch { return null; }
 }
 function saveGuest(d) {
-  try { localStorage.setItem(GUEST_KEY, JSON.stringify({ firstName: d.firstName, lastName: d.lastName, email: d.email, phone: d.phone || "" })); } catch { /* private mode */ }
+  try { localStorage.setItem(GUEST_KEY, JSON.stringify({ firstName: d.firstName, lastName: d.lastName, email: d.email || "", phone: d.phone || "", token: d.token || "" })); } catch { /* private mode */ }
 }
 function forgetGuest() { try { localStorage.removeItem(GUEST_KEY); } catch { /* ignore */ } }

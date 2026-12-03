@@ -6,6 +6,10 @@ service cloud.firestore {
     function isAdmin() {
       return signedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
     }
+    // View-only users (e.g. the concierge): can see events and RSVPs, change nothing.
+    function isViewer() {
+      return signedIn() && exists(/databases/$(database)/documents/viewers/$(request.auth.uid));
+    }
     function maxParty() {
       return exists(/databases/$(database)/documents/settings/site)
         ? get(/databases/$(database)/documents/settings/site).data.get('partySizeMax', 4)
@@ -20,7 +24,7 @@ service cloud.firestore {
     function validGuestRsvp() {
       let d = request.resource.data;
       return d.keys().hasOnly(['eventId','firstName','lastName','partySize','mode','email','phone',
-                               'optIn','timeZone','source','createdBy','attended','createdAt'])
+                               'optIn','timeZone','source','createdBy','attended','createdAt','guestToken'])
         && d.keys().hasAll(['eventId','firstName','lastName','partySize','mode','email',
                             'source','createdBy','attended','createdAt'])
         && d.eventId is string && d.eventId.size() > 0 && d.eventId.size() <= 64
@@ -33,6 +37,7 @@ service cloud.firestore {
         && (!('phone' in d) || d.phone == null || (d.phone is string && d.phone.size() <= 30))
         && (!('optIn' in d) || d.optIn is bool)
         && (!('timeZone' in d) || (d.timeZone is string && d.timeZone.size() <= 64))
+        && (!('guestToken' in d) || (d.guestToken is string && d.guestToken.size() <= 64))
         && d.source == 'web'
         && d.createdBy == 'guest'
         && d.attended == false
@@ -51,7 +56,8 @@ service cloud.firestore {
 
     match /rsvps/{rsvpId} {
       allow create: if validGuestRsvp() || isAdmin();
-      allow read, update, delete: if isAdmin();
+      allow read: if isAdmin() || isViewer();
+      allow update, delete: if isAdmin();
     }
 
     match /settings/{id} {
@@ -62,6 +68,11 @@ service cloud.firestore {
     match /admins/{uid} {
       allow read: if isAdmin() || (signedIn() && request.auth.uid == uid);
       allow write: if false; // add admins in the Firebase console
+    }
+
+    match /viewers/{uid} {
+      allow read: if isAdmin() || (signedIn() && request.auth.uid == uid);
+      allow write: if isAdmin();
     }
 
     match /people/{key} {

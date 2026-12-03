@@ -344,6 +344,20 @@ exports.syncPerson = onDocumentWritten("rsvps/{rsvpId}", async (event) => {
   if (!r || !r.email) return;
   const ref = db.doc(`people/${emailKey(r.email)}`);
   const update = { email: r.email.trim().toLowerCase(), updatedAt: FieldValue.serverTimestamp() };
+  // Someone you added by phone only RSVP'd from their personal link: move that record to their email.
+  if (!before && after && typeof r.guestToken === "string" && r.guestToken) {
+    const q = await db.collection("people").where("token", "==", r.guestToken).limit(1).get();
+    const d = q.empty ? null : q.docs[0];
+    if (d && d.id !== ref.id && !d.data().email) {
+      const old = d.data();
+      const cur = await ref.get();
+      const merged = { ...old, ...(cur.exists ? cur.data() : {}) };
+      merged.notes = [old.notes, cur.exists && cur.data().notes].filter(Boolean).join(" · ") || null;
+      if (!merged.token) merged.token = old.token;
+      await ref.set(merged, { merge: true });
+      await d.ref.delete();
+    }
+  }
   if (!after) {
     // RSVP deleted: drop it from this person's history.
     update.rsvpEvents = FieldValue.arrayRemove(r.eventId);

@@ -10,7 +10,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-storage.js";
 import { httpsCallable } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-functions.js";
 import { app, db, functions, USE_EMULATOR } from "./firebase.js";
-import { DEFAULTS } from "./config.js";
+import { DEFAULTS, VERSION } from "./config.js";
 import { h, clear } from "./dom.js";
 import { etInputToDate, dateToEtInput, toDate, fmtShortDate } from "./time.js";
 
@@ -22,6 +22,7 @@ if (USE_EMULATOR) {
   window.__testAuth = auth; // lets local tests sign in without a popup
 }
 const root = document.getElementById("admin-app");
+document.body.append(h("p", { class: "version-tag" }, VERSION));
 const nav = document.getElementById("nav");
 const signoutBtn = document.getElementById("signout");
 
@@ -41,7 +42,10 @@ onAuthStateChanged(auth, async (u) => {
   stopRsvpListener();
   if (!u) return showSignIn();
   const isAdmin = await getDoc(doc(db, "admins", u.uid)).then((s) => s.exists()).catch(() => false);
-  if (!isAdmin) return showNotAuthorized(u);
+  if (!isAdmin) {
+    const isViewer = await getDoc(doc(db, "viewers", u.uid)).then((s) => s.exists()).catch(() => false);
+    return isViewer ? showViewer() : showNotAuthorized(u);
+  }
   nav.hidden = false;
   signoutBtn.hidden = false;
   try {
@@ -68,7 +72,8 @@ function showNotAuthorized(u) {
   clear(root).append(h("div", { class: "panel" },
     h("h2", {}, "Not authorized"),
     h("p", {}, `Signed in as ${u.email}, but this account isn't an admin yet.`),
-    h("p", { class: "small" }, "To add it: Firebase console → Firestore → collection ", h("code", {}, "admins"),
+    h("p", { class: "small" }, "For view-only access (for example the concierge), send this code to Philip. He adds it in Admin → Settings → View-only access."),
+    h("p", { class: "small muted" }, "For full admin: Firebase console → Firestore → collection ", h("code", {}, "admins"),
       " → Add document with this ID, and one field name (string)."),
     h("p", {}, h("code", {}, u.uid), " ", copy),
   ));
@@ -368,6 +373,23 @@ async function shrink(file, maxEdge) {
 
 // ---------------- RSVP panel ----------------
 
+// Where an RSVP came from. "web" = the site's own form.
+const SOURCES = [["web", "Online"], ["meetup", "Meetup"], ["building", "Building"], ["personal", "Personal"], ["walk-in", "Walk-in"]];
+const sourceLabel = (k) => (SOURCES.find(([x]) => x === k) || [k, k || "Other"])[1];
+
+// Headcount table: sources down the side, in person / Zoom across (people, counting party size).
+function headcount(rows) {
+  const sum = (arr) => arr.reduce((n, r) => n + (Number(r.partySize) || 1), 0);
+  const keys = [...SOURCES.map(([k]) => k), ...new Set(rows.map((r) => r.source).filter((k) => k && !SOURCES.some(([x]) => x === k)))];
+  const tr = (label, rs, cls) => h("tr", { class: cls || "" }, h("th", {}, label),
+    h("td", {}, String(sum(rs.filter((r) => r.mode !== "zoom")))), h("td", {}, String(sum(rs.filter((r) => r.mode === "zoom")))), h("td", {}, h("b", {}, String(sum(rs)))));
+  const body = keys.map((k) => [k, rows.filter((r) => r.source === k)]).filter(([, rs]) => rs.length).map(([k, rs]) => tr(sourceLabel(k), rs));
+  return h("table", { class: "headcount" },
+    h("thead", {}, h("tr", {}, h("th", {}, "Headcount"), h("th", {}, "In person"), h("th", {}, "Zoom"), h("th", {}, "Total"))),
+    h("tbody", {}, body.length ? body : h("tr", {}, h("td", { colspan: 4, class: "muted small" }, "No RSVPs yet."))),
+    h("tfoot", {}, tr("All", rows, "total")));
+}
+
 function rsvpPanel(eventId, ev) {
   const panel = h("div", { class: "panel" }, h("h2", {}, "RSVPs & attendance"));
   const counts = h("div", { class: "counts" });
@@ -379,7 +401,8 @@ function rsvpPanel(eventId, ev) {
   let filter = "all";
 
   const FILTERS = [["all", "All"], ["unmarked", "Not marked"], ["attended", "Attended"], ["in-person", "In person"],
-    ["zoom", "Zoom"], ["web", "Web"], ["building", "Building"], ["walk-in", "Walk-in"]];
+    ["zoom", "Zoom"], ...SOURCES];
+  const summary = h("div", {});
   FILTERS.forEach(([k, label]) => {
     const c = h("button", { class: "chip" + (k === filter ? " on" : ""), type: "button" }, label);
     c.addEventListener("click", () => { filter = k; filters.querySelectorAll(".chip").forEach((x) => x.classList.toggle("on", x === c)); render(); });
@@ -394,7 +417,7 @@ function rsvpPanel(eventId, ev) {
       if (filter === "unmarked") return !r.attended;
       if (filter === "attended") return r.attended;
       if (["in-person", "zoom"].includes(filter)) return r.mode === filter;
-      if (["web", "building", "walk-in"].includes(filter)) return r.source === filter;
+      if (SOURCES.some(([k]) => k === filter)) return r.source === filter;
       return true;
     });
   }
@@ -413,6 +436,7 @@ function rsvpPanel(eventId, ev) {
       cnt(ev.finalAttendance != null ? (ev.finalAttendanceHigh ? `${ev.finalAttendance}–${ev.finalAttendanceHigh}` : ev.finalAttendance) : ipAtt, ev.finalAttendance != null ? "Official room count" : "In the room (marked)"),
       cnt(fill, "Came ÷ RSVP'd (in person)"),
     );
+    clear(summary).append(headcount(rows));
     clear(list);
     const vis = visible().sort((a, b) => `${a.lastName} ${a.firstName}`.localeCompare(`${b.lastName} ${b.firstName}`));
     if (!vis.length) list.append(h("li", { class: "muted small" }, rows.length ? "No matches." : "No RSVPs yet."));
@@ -431,7 +455,7 @@ function rsvpPanel(eventId, ev) {
       const del = h("button", { class: "btn small danger", type: "button", title: "Delete" }, "×");
       del.addEventListener("click", () => { if (confirm(`Remove ${r.firstName} ${r.lastName}?`)) deleteDoc(doc(db, "rsvps", r.id)); });
       actions.append(del);
-      const meta = [r.mode === "zoom" ? "Zoom" : "In person", r.source, r.email, r.phone].filter(Boolean).join(" · ");
+      const meta = [r.mode === "zoom" ? "Zoom" : "In person", sourceLabel(r.source), r.email, r.phone, r.note].filter(Boolean).join(" · ");
       list.append(h("li", { class: "rsvp-row" },
         tog,
         h("div", { class: "who" }, h("div", { class: "name" }, `${r.firstName} ${r.lastName}`, r.partySize > 1 ? ` (+${r.partySize - 1})` : ""), h("div", { class: "meta" }, meta)),
@@ -447,34 +471,50 @@ function rsvpPanel(eventId, ev) {
     await b.commit();
   });
 
-  // Add person (building RSVPs and walk-ins)
+  // Quick add: Meetup, building, personal (text/phone) RSVPs and walk-ins
   const a = {
-    firstName: h("input", { placeholder: "First", autocomplete: "off" }),
-    lastName: h("input", { placeholder: "Last", autocomplete: "off" }),
-    partySize: h("input", { type: "number", min: 1, max: 20, value: 1, style: { maxWidth: "80px" } }),
-    source: h("select", {}, h("option", { value: "building" }, "Building"), h("option", { value: "walk-in" }, "Walk-in")),
+    firstName: h("input", { placeholder: "First name", autocomplete: "off" }),
+    lastName: h("input", { placeholder: "Last name (optional)", autocomplete: "off" }),
+    partySize: h("select", {}, Array.from({ length: 10 }, (_, i) => h("option", { value: i + 1 }, i ? `Party of ${i + 1}` : "Just 1"))),
+    source: h("select", {}, SOURCES.filter(([k]) => k !== "web").map(([k, l]) => h("option", { value: k }, l))),
     mode: h("select", {}, h("option", { value: "in-person" }, "In person"), h("option", { value: "zoom" }, "Zoom")),
-    email: h("input", { type: "email", placeholder: "Email (optional)" }),
+    email: h("input", { type: "email", placeholder: "Email (optional)", autocomplete: "off" }),
+    phone: h("input", { type: "tel", placeholder: "Phone (optional)", autocomplete: "off" }),
+    note: h("input", { placeholder: "Note (optional)", autocomplete: "off" }),
   };
-  const addBtn = h("button", { class: "btn primary", type: "submit" }, "Add");
+  const addMsg = h("span", { class: "small ok-note" });
+  const addBtn = h("button", { class: "btn primary", type: "submit" }, "Add RSVP");
   const addForm = h("form", { class: "add-person" },
-    h("div", { class: "inline" }, a.firstName, a.lastName, a.partySize),
-    h("div", { class: "inline", style: { marginTop: "8px" } }, a.source, a.mode, a.email, addBtn));
+    h("h3", {}, "Quick add"),
+    h("p", { class: "small muted" }, "For Meetup RSVPs, building RSVPs from the concierge, people who told you in person or by text, and walk-ins. Email is optional; with one, they're added to People."),
+    h("div", { class: "grid3" }, a.source, a.mode, a.partySize),
+    h("div", { class: "grid2" }, a.firstName, a.lastName),
+    h("div", { class: "grid3" }, a.email, a.phone, a.note),
+    h("div", { class: "btn-row" }, addBtn, addMsg));
   addForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     if (!a.firstName.value.trim()) return a.firstName.focus();
     const email = a.email.value.trim().toLowerCase();
-    await addDoc(collection(db, "rsvps"), {
-      eventId, firstName: a.firstName.value.trim(), lastName: a.lastName.value.trim(),
-      partySize: Math.max(1, parseInt(a.partySize.value, 10) || 1),
-      mode: a.mode.value, source: a.source.value, email: email || null, phone: null, optIn: false,
-      attended: a.source.value === "walk-in", createdAt: serverTimestamp(), createdBy: user.uid,
-    });
-    a.firstName.value = ""; a.lastName.value = ""; a.partySize.value = 1; a.email.value = "";
-    a.firstName.focus();
+    if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { addMsg.className = "small error"; addMsg.textContent = "That email doesn't look right."; return; }
+    addBtn.disabled = true;
+    try {
+      await addDoc(collection(db, "rsvps"), {
+        eventId, firstName: a.firstName.value.trim(), lastName: a.lastName.value.trim(),
+        partySize: parseInt(a.partySize.value, 10) || 1,
+        mode: a.mode.value, source: a.source.value, email: email || null, phone: a.phone.value.trim() || null,
+        note: a.note.value.trim() || null, optIn: false,
+        attended: a.source.value === "walk-in", createdAt: serverTimestamp(), createdBy: user.uid,
+      });
+      addMsg.className = "small ok-note";
+      addMsg.textContent = `Added ${a.firstName.value.trim()} (${sourceLabel(a.source.value)}).`;
+      for (const k of ["firstName", "lastName", "email", "phone", "note"]) a[k].value = "";
+      a.partySize.value = "1";
+      a.firstName.focus();
+    } catch (err) { addMsg.className = "small error"; addMsg.textContent = err.message; }
+    addBtn.disabled = false;
   });
 
-  panel.append(counts, h("div", { class: "inline" }, h("div", { class: "field" }, search), bulk), filters, list, addForm);
+  panel.append(counts, summary, h("div", { class: "inline" }, h("div", { class: "field" }, search), bulk), filters, list, addForm);
   unsubRsvps = onSnapshot(query(collection(db, "rsvps"), where("eventId", "==", eventId)), (snap) => {
     rows = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
     render();
@@ -541,11 +581,34 @@ async function showPeople() {
   const unsub = new Set(us.docs.map((d) => d.data().email));
   const titles = Object.fromEntries(evs.map((e) => [e.id, e.title]));
   let people = ps.docs.map((d) => ({ id: d.id, ...d.data() }))
-    .map((p) => ({ ...p, unsubscribed: unsub.has(p.email), canEmail: !!p.optIn && !unsub.has(p.email) }))
+    .map((p) => ({ ...p, unsubscribed: !!p.email && unsub.has(p.email), canEmail: !!p.email && !!p.optIn && !unsub.has(p.email) }))
     .sort((x, y) => `${x.lastName || ""} ${x.firstName || ""}`.localeCompare(`${y.lastName || ""} ${y.firstName || ""}`));
 
+  // The next program, for the text-message invite.
+  const nextEv = evs.filter((e) => e.status === "published" && e.rsvpsOpen && !e.happened && e.startsAt && e.startsAt > new Date())
+    .sort((x, y) => x.startsAt - y.startsAt)[0];
+  async function personalLink(p) {
+    if (!p.token) {
+      const t = [...crypto.getRandomValues(new Uint8Array(16))].map((x) => x.toString(16).padStart(2, "0")).join("");
+      await setDoc(doc(db, "people", p.id), { token: t }, { merge: true });
+      p.token = t;
+    }
+    let base = settings.siteUrl || DEFAULTS.siteUrl;
+    if (USE_EMULATOR) base = new URL("../", location.href).href;
+    return `${base}?g=${p.token}`;
+  }
+  function smsHref(p, link) {
+    const when = nextEv ? nextEv.startsAt.toLocaleDateString("en-US", { timeZone: "America/New_York", weekday: "short", month: "short", day: "numeric" }) : "";
+    const body = nextEv
+      ? `Hi ${p.firstName || ""}! You're invited to ${nextEv.title} on ${when}. RSVP here (your details are filled in): ${link}`
+      : `Hi ${p.firstName || ""}! Here's your RSVP link for my music programs (your details are filled in): ${link}`;
+    const num = String(p.phone || "").replace(/[^\d+]/g, "");
+    const sep = /iPhone|iPad|iPod|Macintosh/.test(navigator.userAgent) ? "&" : "?";
+    return `sms:${num}${sep}body=${encodeURIComponent(body)}`;
+  }
+
   let filter = "all";
-  const search = h("input", { type: "search", placeholder: "Search name or email" });
+  const search = h("input", { type: "search", placeholder: "Search name, email or phone" });
   const filters = h("div", { class: "filters" });
   [["all", "Everyone"], ["email", "OK to email"], ["came", "Has attended"], ["never", "Never RSVP'd"]].forEach(([k, label]) => {
     const c = h("button", { class: "chip" + (k === filter ? " on" : ""), type: "button" }, label);
@@ -558,7 +621,7 @@ async function showPeople() {
   function visible() {
     const q = search.value.trim().toLowerCase();
     return people.filter((p) => {
-      if (q && !`${p.firstName || ""} ${p.lastName || ""} ${p.email}`.toLowerCase().includes(q)) return false;
+      if (q && !`${p.firstName || ""} ${p.lastName || ""} ${p.email || ""} ${p.phone || ""}`.toLowerCase().includes(q)) return false;
       if (filter === "email") return p.canEmail;
       if (filter === "came") return (p.attendedEvents || []).length > 0;
       if (filter === "never") return !(p.rsvpEvents || []).length;
@@ -573,37 +636,35 @@ async function showPeople() {
     if (!vis.length) list.append(h("li", { class: "muted small" }, people.length ? "No matches." : "No one yet. RSVPs with an email appear here automatically, or add someone below."));
     vis.forEach((p) => {
       const rs = (p.rsvpEvents || []).length, came = (p.attendedEvents || []).length;
-      const status = p.unsubscribed ? "unsubscribed" : p.optIn ? "OK to email" : "not opted in";
+      const status = !p.email ? "no email yet" : p.unsubscribed ? "unsubscribed" : p.optIn ? "OK to email" : "not opted in";
       const meta = [p.email, p.phone, status, rs ? `${rs} RSVP${rs > 1 ? "s" : ""}, came ${came}` : "never RSVP'd"].filter(Boolean).join(" · ");
-      const link = h("button", { class: "btn small", type: "button", title: "Personal link that fills in their details. Text or email it to them." }, "Copy link");
+      const link = h("button", { class: "btn small", type: "button", title: "Personal link that fills in their details. Paste it into a text or email." }, "Copy link");
       link.addEventListener("click", async () => {
-        try {
-          if (!p.token) {
-            const t = [...crypto.getRandomValues(new Uint8Array(16))].map((x) => x.toString(16).padStart(2, "0")).join("");
-            await setDoc(doc(db, "people", p.id), { token: t }, { merge: true });
-            p.token = t;
-          }
-          let base = settings.siteUrl || DEFAULTS.siteUrl;
-          if (USE_EMULATOR) base = new URL("../", location.href).href;
-          await navigator.clipboard.writeText(`${base}?g=${p.token}`);
-          link.textContent = "Copied!";
-        } catch (e) { link.textContent = "Copy failed"; console.error(e); }
+        try { await navigator.clipboard.writeText(await personalLink(p)); link.textContent = "Copied!"; }
+        catch (e) { link.textContent = "Copy failed"; console.error(e); }
         setTimeout(() => { link.textContent = "Copy link"; }, 2000);
       });
+      let text = null;
+      if (p.phone) {
+        text = h("button", { class: "btn small primary", type: "button", title: "Open Messages with an invite and their personal link (works on your phone)" }, "Text");
+        text.addEventListener("click", async () => {
+          try { location.href = smsHref(p, await personalLink(p)); } catch (e) { alertLike(e.message); }
+        });
+      }
       const edit = h("button", { class: "btn small", type: "button" }, "Edit");
       edit.addEventListener("click", () => fillForm(p));
       const del = h("button", { class: "btn small danger", type: "button", title: "Delete" }, "×");
       del.addEventListener("click", async () => {
-        if (!confirm(`Remove ${p.firstName || p.email} from People? (Their RSVPs stay.)`)) return;
+        if (!confirm(`Remove ${p.firstName || p.email || p.phone} from People? (Their RSVPs stay.)`)) return;
         await deleteDoc(doc(db, "people", p.id));
         people = people.filter((x) => x.id !== p.id); render();
       });
       const progs = [...new Set(p.rsvpEvents || [])].map((id) => titles[id]).filter(Boolean).join(", ");
       list.append(h("li", { class: "rsvp-row" },
-        h("div", { class: "who" }, h("div", { class: "name" }, `${p.firstName || ""} ${p.lastName || ""}`.trim() || p.email),
+        h("div", { class: "who" }, h("div", { class: "name" }, `${p.firstName || ""} ${p.lastName || ""}`.trim() || p.email || p.phone),
           h("div", { class: "meta" }, meta), progs ? h("div", { class: "meta" }, progs) : null,
           p.notes ? h("div", { class: "meta" }, `Note: ${p.notes}`) : null),
-        h("div", { class: "row-actions" }, link, edit, del)));
+        h("div", { class: "row-actions" }, text, link, edit, del)));
     });
   }
   search.addEventListener("input", render);
@@ -611,41 +672,59 @@ async function showPeople() {
   // Add / edit form
   const f = {
     firstName: h("input", { placeholder: "First" }), lastName: h("input", { placeholder: "Last" }),
-    email: h("input", { type: "email", placeholder: "Email (required)" }), phone: h("input", { type: "tel", placeholder: "Phone" }),
+    email: h("input", { type: "email", placeholder: "Email" }), phone: h("input", { type: "tel", placeholder: "Phone (for texting)" }),
     notes: h("input", { placeholder: "Notes (e.g. how you know them)" }),
     optIn: h("input", { type: "checkbox", checked: true }),
   };
   const msg = h("p", { class: "small" });
   const save = h("button", { class: "btn primary", type: "submit" }, "Save person");
   const formTitle = h("h3", {}, "Add a potential attendee");
+  let editingId = null;
   function fillForm(p) {
-    formTitle.textContent = `Edit ${p.firstName || p.email}`;
-    f.firstName.value = p.firstName || ""; f.lastName.value = p.lastName || ""; f.email.value = p.email;
+    editingId = p.id;
+    formTitle.textContent = `Edit ${p.firstName || p.email || p.phone}`;
+    f.firstName.value = p.firstName || ""; f.lastName.value = p.lastName || ""; f.email.value = p.email || "";
     f.phone.value = p.phone || ""; f.notes.value = p.notes || ""; f.optIn.checked = !!p.optIn;
     form.scrollIntoView({ behavior: "smooth" });
   }
   const form = h("form", { class: "form panel" }, formTitle,
     h("div", { class: "grid2" }, f.firstName, f.lastName), h("div", { class: "grid2" }, f.email, f.phone), f.notes,
-    h("label", { class: "check" }, f.optIn, h("span", {}, "OK to email announcements")), msg, save);
+    h("label", { class: "check" }, f.optIn, h("span", {}, "OK to email announcements")),
+    h("p", { class: "small muted" }, "Email or phone is required. No email yet? Add their phone and use Text. When they RSVP from your link, the email they enter is saved here."),
+    msg, save);
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const email = f.email.value.trim().toLowerCase();
-    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { msg.className = "small error"; msg.textContent = "A valid email is required."; return; }
-    const id = await emailKey(email);
-    const existing = people.find((x) => x.id === id);
+    const phone = f.phone.value.trim();
+    if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { msg.className = "small error"; msg.textContent = "That email doesn't look right."; return; }
+    if (!email && !phone) { msg.className = "small error"; msg.textContent = "Add an email or a phone number."; return; }
+    // People with an email are keyed by it (so RSVPs match up); phone-only people get a random id.
+    const id = email ? await emailKey(email)
+      : editingId || "p_" + [...crypto.getRandomValues(new Uint8Array(10))].map((x) => x.toString(16).padStart(2, "0")).join("");
+    const prev = editingId ? people.find((x) => x.id === editingId) : null;
+    const existing = people.find((x) => x.id === id) || null;
     const data = {
-      email, firstName: f.firstName.value.trim(), lastName: f.lastName.value.trim(), phone: f.phone.value.trim() || null,
+      email: email || null, firstName: f.firstName.value.trim(), lastName: f.lastName.value.trim(), phone: phone || null,
       notes: f.notes.value.trim(), optIn: f.optIn.checked, updatedAt: serverTimestamp(),
-      ...(existing ? {} : { createdAt: serverTimestamp(), addedBy: "admin" }),
+      ...(existing || prev ? {} : { createdAt: serverTimestamp(), addedBy: "admin" }),
     };
     try {
+      let base = existing || { id, rsvpEvents: [], attendedEvents: [] };
+      if (prev && prev.id !== id) {
+        // Phone-only person just got an email: move the record to the email key.
+        const { id: _old, unsubscribed: _u, canEmail: _c, ...old } = prev;
+        await setDoc(doc(db, "people", id), old, { merge: true });
+        await deleteDoc(doc(db, "people", prev.id));
+        base = { ...prev, ...(existing || {}), id };
+      }
       await setDoc(doc(db, "people", id), data, { merge: true });
-      const merged = { ...(existing || { id, rsvpEvents: [], attendedEvents: [] }), ...data, unsubscribed: unsub.has(email) };
-      merged.canEmail = merged.optIn && !merged.unsubscribed;
-      people = [...people.filter((x) => x.id !== id), merged].sort((x, y) => `${x.lastName} ${x.firstName}`.localeCompare(`${y.lastName} ${y.firstName}`));
-      msg.className = "small ok-note"; msg.textContent = existing ? "Updated." : "Added.";
+      const merged = { ...base, ...data, id, unsubscribed: !!email && unsub.has(email) };
+      merged.canEmail = !!email && merged.optIn && !merged.unsubscribed;
+      people = [...people.filter((x) => x.id !== id && (!prev || x.id !== prev.id)), merged].sort((x, y) => `${x.lastName} ${x.firstName}`.localeCompare(`${y.lastName} ${y.firstName}`));
+      msg.className = "small ok-note"; msg.textContent = existing || prev ? "Updated." : "Added.";
       Object.values(f).forEach((i) => { if (i.type === "checkbox") i.checked = true; else i.value = ""; });
       formTitle.textContent = "Add a potential attendee";
+      editingId = null;
       render();
     } catch (err) { msg.className = "small error"; msg.textContent = err.message; }
   });
@@ -667,11 +746,42 @@ async function showPeople() {
 
   clear(root).append(
     h("div", { class: "panel" }, count,
-      h("p", { class: "small muted" }, "Everyone with an email: filled in automatically from RSVPs, plus anyone you add. \"Copy link\" copies a personal RSVP link to text or email that person (it fills in their details). To email everyone about a program, use Invite people on the event."),
+      h("p", { class: "small muted" }, "Everyone with an email: filled in automatically from RSVPs, plus anyone you add. \Text\" opens Messages on your phone with an invite and their personal link (it fills in their details). \"Copy link\" copies just the link. To email everyone about a program, use Invite people on the event."),
       h("div", { class: "btn-row" }, dl, copy),
       h("div", { class: "field" }, search), filters, list),
     form);
   render();
+}
+
+// ---------------- View-only (concierge) ----------------
+
+async function showViewer() {
+  nav.hidden = true; signoutBtn.hidden = false;
+  clear(root).append(h("p", { class: "muted" }, "Loading…"));
+  const snap = await getDocs(query(collection(db, "events"), where("status", "==", "published")));
+  const now = Date.now() - 6 * 3600 * 1000;
+  const evs = snap.docs.map((d) => ({ id: d.id, ...d.data(), startsAt: toDate(d.data().startsAt) }))
+    .filter((e) => !e.happened && e.startsAt && e.startsAt.getTime() > now).sort((a, b) => a.startsAt - b.startsAt);
+  if (!evs.length) { clear(root).append(h("div", { class: "panel" }, h("h2", {}, "RSVPs"), h("p", { class: "muted" }, "No upcoming programs right now."))); return; }
+  const pick = h("select", {}, evs.map((e) => h("option", { value: e.id }, `${fmtShortDate(e.startsAt)} · ${e.title}`)));
+  const body = h("div", {});
+  function show(id) {
+    stopRsvpListener();
+    clear(body).append(h("p", { class: "muted" }, "Loading…"));
+    unsubRsvps = onSnapshot(query(collection(db, "rsvps"), where("eventId", "==", id)), (rs) => {
+      const rows = rs.docs.map((d) => d.data());
+      const list = h("ul", { class: "rsvp-list" });
+      rows.sort((a, b) => `${a.lastName} ${a.firstName}`.localeCompare(`${b.lastName} ${b.firstName}`)).forEach((r) => list.append(
+        h("li", { class: "rsvp-row" }, h("div", { class: "who" },
+          h("div", { class: "name" }, `${r.firstName} ${r.lastName || ""}`.trim(), r.partySize > 1 ? ` (party of ${r.partySize})` : ""),
+          h("div", { class: "meta" }, [r.mode === "zoom" ? "Zoom" : "In person", sourceLabel(r.source)].join(" · "))))));
+      clear(body).append(headcount(rows), h("h3", {}, "Names"), rows.length ? list : h("p", { class: "muted" }, "No RSVPs yet."));
+    });
+  }
+  pick.addEventListener("change", () => show(pick.value));
+  clear(root).append(h("div", { class: "panel" }, h("h2", {}, "RSVPs (view only)"),
+    h("p", { class: "small muted" }, "This updates live as RSVPs come in."), evs.length > 1 ? pick : h("p", {}, h("strong", {}, `${fmtShortDate(evs[0].startsAt)} · ${evs[0].title}`)), body));
+  show(evs[0].id);
 }
 
 // ---------------- Settings ----------------
@@ -693,10 +803,36 @@ function showSettings() {
     try { await setDoc(doc(db, "settings", "site"), data, { merge: true }); settings = { ...settings, ...data }; msg.className = "small ok-note"; msg.textContent = "Saved."; }
     catch (e) { msg.className = "small error"; msg.textContent = e.message; }
   });
+  const vList = h("ul", { class: "rsvp-list" });
+  const vUid = h("input", { placeholder: "Their code (UID)" });
+  const vName = h("input", { placeholder: "Name, e.g. Concierge desk" });
+  const vMsg = h("p", { class: "small" });
+  const vAdd = h("button", { class: "btn", type: "button" }, "Add view-only user");
+  async function loadViewers() {
+    const vs = await getDocs(collection(db, "viewers"));
+    clear(vList);
+    if (vs.empty) vList.append(h("li", { class: "muted small" }, "No one yet."));
+    vs.docs.forEach((d) => {
+      const rm = h("button", { class: "btn small danger", type: "button" }, "Remove");
+      rm.addEventListener("click", async () => { if (confirm(`Remove view-only access for ${d.data().name || d.id}?`)) { await deleteDoc(d.ref); loadViewers(); } });
+      vList.append(h("li", { class: "rsvp-row" }, h("div", { class: "who" }, h("div", { class: "name" }, d.data().name || "(no name)"), h("div", { class: "meta" }, d.id)), h("div", { class: "row-actions" }, rm)));
+    });
+  }
+  vAdd.addEventListener("click", async () => {
+    const uid = vUid.value.trim();
+    if (!/^[A-Za-z0-9]{10,128}$/.test(uid)) { vMsg.className = "small error"; vMsg.textContent = "Paste the code shown on their \"Not authorized\" screen."; return; }
+    try { await setDoc(doc(db, "viewers", uid), { name: vName.value.trim() || "View-only", addedAt: serverTimestamp() }); vUid.value = ""; vName.value = ""; vMsg.className = "small ok-note"; vMsg.textContent = "Added. Ask them to reload the admin page."; loadViewers(); }
+    catch (e) { vMsg.className = "small error"; vMsg.textContent = e.message; }
+  });
+  loadViewers();
+  const viewers = h("div", { class: "panel" }, h("h2", {}, "View-only access"),
+    h("p", { class: "small muted" }, "Lets someone (like the concierge) see the headcount and names for upcoming programs, nothing else. Have them open the admin page and sign in with Google. They'll see a code; paste it here."),
+    h("div", { class: "grid2" }, vUid, vName), h("div", { class: "btn-row" }, vAdd), vMsg, vList);
+
   clear(root).append(h("div", { class: "panel" }, h("h2", {}, "Settings"),
     h("div", { class: "form" },
       lbl("Site name (page heading and email sender name)", s.siteName),
       lbl("Largest party size on the RSVP form", s.partySizeMax),
       lbl("Reply-To email", s.replyTo, "Guests who reply to a confirmation reach this address."),
-      msg, save)));
+      msg, save)), viewers);
 }
