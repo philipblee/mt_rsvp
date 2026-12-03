@@ -3,7 +3,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
 import {
   collection, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc, query, where,
-  onSnapshot, serverTimestamp, Timestamp, writeBatch,
+  onSnapshot, serverTimestamp, Timestamp, writeBatch, arrayUnion, arrayRemove,
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 import {
   getStorage, ref as sref, uploadBytes, getDownloadURL, connectStorageEmulator,
@@ -411,6 +411,30 @@ function rsvpPanel(eventId, ev) {
   const bulk = h("button", { class: "btn small", type: "button" }, "Mark all shown as attended");
   let rows = [];
   let filter = "all";
+  // Plus-ones linked in People, shown under the person they come with so each one's attendance is checked off.
+  let people = []; const mainIdOf = new Map();
+  getDocs(collection(db, "people")).then(async (ps) => {
+    people = ps.docs.map((d) => ({ id: d.id, ...d.data() }));
+    await mapMains(); render();
+  }).catch(() => {});
+  async function mapMains() {
+    for (const r of rows) {
+      if (mainIdOf.has(r.id)) continue;
+      let id = r.email ? await emailKey(r.email) : null;
+      if (!id || !people.some((x) => x.id === id)) {
+        const byName = people.filter((x) => !mainOf(x, people) && normName(personName(x)) === normName(`${r.firstName || ""} ${r.lastName || ""}`));
+        id = byName.length === 1 ? byName[0].id : id;
+      }
+      mainIdOf.set(r.id, id);
+    }
+  }
+  const compsFor = (r) => { const m = people.find((x) => x.id === mainIdOf.get(r.id)); return m ? companionsOf(m, people) : []; };
+  async function setCame(r, c, came) {
+    const ids = new Set(r.companionsAttended || []);
+    if (came) ids.add(c.id); else ids.delete(c.id);
+    await updateDoc(doc(db, "rsvps", r.id), { companionsAttended: [...ids] });
+    await setDoc(doc(db, "people", c.id), { attendedEvents: came ? arrayUnion(eventId) : arrayRemove(eventId), rsvpEvents: arrayUnion(eventId) }, { merge: true });
+  }
 
   const FILTERS = [["all", "All"], ["unmarked", "Not marked"], ["attended", "Attended"], ["in-person", "In person"],
     ["zoom", "Zoom"], ...SOURCES];
@@ -454,7 +478,19 @@ function rsvpPanel(eventId, ev) {
     if (!vis.length) list.append(h("li", { class: "muted small" }, rows.length ? "No matches." : "No RSVPs yet."));
     vis.forEach((r) => {
       const tog = h("button", { class: "toggle" + (r.attended ? " on" : ""), type: "button" }, r.attended ? "✓ Came" : "Came?");
-      tog.addEventListener("click", () => updateDoc(doc(db, "rsvps", r.id), { attended: !r.attended }));
+      const comps = compsFor(r);
+      tog.addEventListener("click", async () => {
+        await updateDoc(doc(db, "rsvps", r.id), { attended: !r.attended });
+        // Main person came: check off their plus-ones too (untick any who didn't). Didn't come: clear them.
+        if (!r.attended) for (const c of comps.slice(0, Math.max(0, (Number(r.partySize) || 1) - 1))) await setCame(r, c, true);
+        else for (const c of comps) if ((r.companionsAttended || []).includes(c.id)) await setCame(r, c, false);
+      });
+      const plus = comps.length ? h("div", { class: "plus-ones" }, comps.map((c) => {
+        const on = (r.companionsAttended || []).includes(c.id);
+        const b = h("button", { class: "toggle small" + (on ? " on" : ""), type: "button", title: "Plus-one: did they come?" }, `${on ? "✓ " : ""}${personName(c)}${on ? "" : "?"}`);
+        b.addEventListener("click", () => setCame(r, c, !on));
+        return b;
+      })) : null;
       const actions = h("div", { class: "row-actions" });
       if (r.email) {
         const resend = h("button", { class: "btn small", type: "button", title: "Resend confirmation email" }, "✉");
@@ -470,7 +506,7 @@ function rsvpPanel(eventId, ev) {
       const meta = [r.mode === "zoom" ? "Zoom" : "In person", sourceLabel(r.source), r.email, r.phone, r.note].filter(Boolean).join(" · ");
       list.append(h("li", { class: "rsvp-row" },
         tog,
-        h("div", { class: "who" }, h("div", { class: "name" }, `${r.firstName} ${r.lastName}`, r.partySize > 1 ? ` (+${r.partySize - 1})` : ""), h("div", { class: "meta" }, meta)),
+        h("div", { class: "who" }, h("div", { class: "name" }, `${r.firstName} ${r.lastName}`, r.partySize > 1 ? ` (+${r.partySize - 1})` : ""), h("div", { class: "meta" }, meta), plus),
         actions));
     });
   }
@@ -530,6 +566,7 @@ function rsvpPanel(eventId, ev) {
   unsubRsvps = onSnapshot(query(collection(db, "rsvps"), where("eventId", "==", eventId)), (snap) => {
     rows = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
     render();
+    if (people.length) mapMains().then(render);
   });
   return panel;
 }
@@ -587,6 +624,19 @@ async function emailKey(email) {
   return [...new Uint8Array(buf)].map((x) => x.toString(16).padStart(2, "0")).join("").slice(0, 40);
 }
 
+// Plus-ones: a People record with withId (the main person's id) and withName (their name, a fallback
+// if the main record later moves to an email key). They come along on the main person's RSVP.
+const normName = (x) => String(x || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
+const personName = (p) => `${p.firstName || ""} ${p.lastName || ""}`.trim();
+function mainOf(c, people) {
+  if (!c.withId && !c.withName) return null;
+  return people.find((x) => x.id === c.withId) || people.find((x) => c.withName && normName(personName(x)) === normName(c.withName)) || null;
+}
+function companionsOf(m, people) {
+  const n = normName(personName(m));
+  return people.filter((c) => c.id !== m.id && (c.withId === m.id || (c.withName && !people.some((x) => x.id === c.withId) && normName(c.withName) === n)));
+}
+
 async function showPeople() {
   clear(root).append(h("p", { class: "muted" }, "Loading…"));
   const [ps, us, evs] = await Promise.all([getDocs(collection(db, "people")), getDocs(collection(db, "unsubscribes")), loadEvents()]);
@@ -609,6 +659,11 @@ async function showPeople() {
     if (USE_EMULATOR) base = new URL("../", location.href).href;
     return `${base}?g=${p.token}`;
   }
+  async function relink(oldId, newId) { // a main person moved to their email key: point their plus-ones at it
+    for (const c of people.filter((x) => x.withId === oldId)) {
+      await setDoc(doc(db, "people", c.id), { withId: newId }, { merge: true }); c.withId = newId;
+    }
+  }
   function smsHref(p, link) {
     const when = nextEv ? nextEv.startsAt.toLocaleDateString("en-US", { timeZone: "America/New_York", weekday: "short", month: "short", day: "numeric" }) : "";
     const body = nextEv
@@ -622,7 +677,7 @@ async function showPeople() {
   let filter = "all";
   const search = h("input", { type: "search", placeholder: "Search name, email or phone" });
   const filters = h("div", { class: "filters" });
-  [["all", "Everyone"], ["email", "OK to email"], ["came", "Has attended"], ["never", "Never RSVP'd"], ["nocontact", "No phone or email"]].forEach(([k, label]) => {
+  [["all", "Everyone"], ["email", "OK to email"], ["came", "Has attended"], ["never", "Never RSVP'd"], ["nocontact", "No phone or email"], ["plus", "Plus-ones"]].forEach(([k, label]) => {
     const c = h("button", { class: "chip" + (k === filter ? " on" : ""), type: "button" }, label);
     c.addEventListener("click", () => { filter = k; filters.querySelectorAll(".chip").forEach((x) => x.classList.toggle("on", x === c)); render(); });
     filters.append(c);
@@ -634,7 +689,8 @@ async function showPeople() {
     const q = search.value.trim().toLowerCase();
     return people.filter((p) => {
       if (q && !`${p.firstName || ""} ${p.lastName || ""} ${p.email || ""} ${p.phone || ""} ${p.group || ""}`.toLowerCase().includes(q)) return false;
-      if (filter === "nocontact") return !p.email && !p.phone;
+      if (filter === "nocontact") return !p.email && !p.phone && !mainOf(p, people);
+      if (filter === "plus") return !!mainOf(p, people);
       if (filter === "email") return p.canEmail;
       if (filter === "came") return (p.attendedEvents || []).length > 0;
       if (filter === "never") return !(p.rsvpEvents || []).length;
@@ -649,8 +705,11 @@ async function showPeople() {
     if (!vis.length) list.append(h("li", { class: "muted small" }, people.length ? "No matches." : "No one yet. RSVPs with an email appear here automatically, or add someone below."));
     vis.forEach((p) => {
       const rs = (p.rsvpEvents || []).length, came = (p.attendedEvents || []).length;
-      const status = !p.email && !p.phone ? "no phone or email yet" : !p.email ? "no email yet" : p.unsubscribed ? "unsubscribed" : p.optIn ? "OK to email" : "not opted in";
-      const meta = [p.group, p.email, p.phone, status, rs ? `${rs} RSVP${rs > 1 ? "s" : ""}, came ${came}` : "never RSVP'd"].filter(Boolean).join(" · ");
+      const main = mainOf(p, people);
+      const comps = main ? [] : companionsOf(p, people);
+      const status = main ? `plus-one of ${personName(main)}` : !p.email && !p.phone ? "no phone or email yet" : !p.email ? "no email yet" : p.unsubscribed ? "unsubscribed" : p.optIn ? "OK to email" : "not opted in";
+      const meta = [p.group, p.email, p.phone, status, comps.length ? `brings ${comps.map(personName).join(", ")}` : null,
+        main ? (came ? `came ${came}` : null) : rs ? `${rs} RSVP${rs > 1 ? "s" : ""}, came ${came}` : "never RSVP'd"].filter(Boolean).join(" · ");
       const link = h("button", { class: "btn small", type: "button", title: "Personal link that fills in their details. Paste it into a text or email." }, "Copy link");
       link.addEventListener("click", async () => {
         try { await navigator.clipboard.writeText(await personalLink(p)); link.textContent = "Copied!"; }
@@ -677,7 +736,7 @@ async function showPeople() {
         h("div", { class: "who" }, h("div", { class: "name" }, `${p.firstName || ""} ${p.lastName || ""}`.trim() || p.email || p.phone),
           h("div", { class: "meta" }, meta), progs ? h("div", { class: "meta" }, progs) : null,
           p.notes ? h("div", { class: "meta" }, `Note: ${p.notes}`) : null),
-        h("div", { class: "row-actions" }, text, link, edit, del)));
+        h("div", { class: "row-actions" }, main ? null : text, main ? null : link, edit, del)));
     });
   }
   search.addEventListener("input", render);
@@ -689,7 +748,10 @@ async function showPeople() {
     notes: h("input", { placeholder: "Notes (e.g. how you know them)" }),
     group: h("input", { placeholder: "Unit or group (e.g. 1604, Family, Friends 3)" }),
     optIn: h("input", { type: "checkbox", checked: true }),
+    withName: h("input", { placeholder: "Plus-one of (main person's name, optional)", list: "people-names", autocomplete: "off" }),
   };
+  const namesList = h("datalist", { id: "people-names" });
+  const fillNames = () => { clear(namesList); people.filter((x) => !mainOf(x, people)).forEach((x) => namesList.append(h("option", { value: personName(x) }))); };
   const msg = h("p", { class: "small" });
   const save = h("button", { class: "btn primary", type: "submit" }, "Save person");
   const formTitle = h("h3", {}, "Add a potential attendee");
@@ -699,19 +761,24 @@ async function showPeople() {
     formTitle.textContent = `Edit ${p.firstName || p.email || p.phone}`;
     f.firstName.value = p.firstName || ""; f.lastName.value = p.lastName || ""; f.email.value = p.email || "";
     f.phone.value = p.phone || ""; f.notes.value = p.notes || ""; f.group.value = p.group || ""; f.optIn.checked = !!p.optIn;
+    const m = mainOf(p, people); f.withName.value = m ? personName(m) : p.withName || "";
     form.scrollIntoView({ behavior: "smooth" });
   }
   const form = h("form", { class: "form panel" }, formTitle,
     h("div", { class: "grid2" }, f.firstName, f.lastName), h("div", { class: "grid2" }, f.email, f.phone), h("div", { class: "grid2" }, f.group, f.notes),
+    f.withName, namesList,
     h("label", { class: "check" }, f.optIn, h("span", {}, "OK to email announcements")),
-    h("p", { class: "small muted" }, "Email or phone is required. No email yet? Add their phone and use Text. When they RSVP from your link, the email they enter is saved here."),
+    h("p", { class: "small muted" }, "Email or phone is required, except for a plus-one: fill in \"Plus-one of\" and they come along on that person's RSVP, with their own attendance check-off. No email yet? Add their phone and use Text. When they RSVP from your link, the email they enter is saved here."),
     msg, save);
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const email = f.email.value.trim().toLowerCase();
     const phone = f.phone.value.trim();
     if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { msg.className = "small error"; msg.textContent = "That email doesn't look right."; return; }
-    if (!email && !phone) { msg.className = "small error"; msg.textContent = "Add an email or a phone number."; return; }
+    const withText = f.withName.value.trim();
+    const mainP = withText ? people.find((x) => x.id !== editingId && normName(personName(x)) === normName(withText)) : null;
+    if (withText && !mainP) { msg.className = "small error"; msg.textContent = `No one named "${withText}" in People. Pick a name from the list.`; return; }
+    if (!email && !phone && !mainP && !(editingId && people.find((x) => x.id === editingId && !x.email && !x.phone))) { msg.className = "small error"; msg.textContent = "Add an email or a phone number."; return; }
     // People with an email are keyed by it (so RSVPs match up); phone-only people get a random id.
     const id = email ? await emailKey(email)
       : editingId || "p_" + [...crypto.getRandomValues(new Uint8Array(10))].map((x) => x.toString(16).padStart(2, "0")).join("");
@@ -720,6 +787,7 @@ async function showPeople() {
     const data = {
       email: email || null, firstName: f.firstName.value.trim(), lastName: f.lastName.value.trim(), phone: phone || null,
       notes: f.notes.value.trim(), group: f.group.value.trim() || null, optIn: f.optIn.checked, updatedAt: serverTimestamp(),
+      withId: mainP ? mainP.id : null, withName: mainP ? personName(mainP) : null,
       ...(existing || prev ? {} : { createdAt: serverTimestamp(), addedBy: "admin" }),
     };
     try {
@@ -729,6 +797,7 @@ async function showPeople() {
         const { id: _old, unsubscribed: _u, canEmail: _c, ...old } = prev;
         await setDoc(doc(db, "people", id), old, { merge: true });
         await deleteDoc(doc(db, "people", prev.id));
+        await relink(prev.id, id);
         base = { ...prev, ...(existing || {}), id };
       }
       await setDoc(doc(db, "people", id), data, { merge: true });
@@ -739,16 +808,16 @@ async function showPeople() {
       Object.values(f).forEach((i) => { if (i.type === "checkbox") i.checked = true; else i.value = ""; });
       formTitle.textContent = "Add a potential attendee";
       editingId = null;
-      render();
+      render(); fillNames();
     } catch (err) { msg.className = "small error"; msg.textContent = err.message; }
   });
 
   const dl = h("button", { class: "btn primary", type: "button" }, "Download CSV (shown)");
   dl.addEventListener("click", () => {
     const q = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
-    const rows = visible().map((p) => [p.firstName, p.lastName, p.group, p.email, p.phone, p.canEmail ? "yes" : "no",
+    const rows = visible().map((p) => [p.firstName, p.lastName, p.group, (mainOf(p, people) ? personName(mainOf(p, people)) : ""), p.email, p.phone, p.canEmail ? "yes" : "no",
       (p.rsvpEvents || []).length, (p.attendedEvents || []).length, [...new Set(p.rsvpEvents || [])].map((id) => titles[id] || id).join("; "), p.notes].map(q).join(","));
-    const csv = ["First,Last,Unit/group,Email,Phone,OK to email,RSVPs,Attended,Programs,Notes", ...rows].join("\r\n");
+    const csv = ["First,Last,Unit/group,Plus-one of,Email,Phone,OK to email,RSVPs,Attended,Programs,Notes", ...rows].join("\r\n");
     const a = h("a", { href: URL.createObjectURL(new Blob([csv], { type: "text/csv" })), download: "people.csv" });
     document.body.append(a); a.click(); a.remove();
   });
@@ -766,7 +835,7 @@ async function showPeople() {
       h("div", { class: "btn-row" }, dl, copy),
       h("div", { class: "field" }, search), filters, list),
     form, importPanel);
-  render();
+  render(); fillNames();
 
   // ---- Import: paste your invite list, then optionally match phone contacts (.vcf) by name.
   function buildImport() {
@@ -782,6 +851,7 @@ async function showPeople() {
     const imMsg = h("p", { class: "small" });
     prevBtn.addEventListener("click", () => {
       const existing = new Set(people.map(fullName));
+      const relWord = /\s*\b(guest|wife|husband|husb|mom|dad|mother|father|son|daughter|friend|partner)\b\.?\s*/ig;
       const seen = new Set();
       const rows = [];
       for (const line of ta.value.split(/\r?\n/)) {
@@ -794,15 +864,27 @@ async function showPeople() {
         const dup = existing.has(key) || seen.has(key);
         seen.add(key);
         const po = plusOne.test(name);
-        rows.push({ name, group: group === "?" ? "" : group, dup, po, on: !dup && !po });
+        rows.push({ name, group: group === "?" ? "" : group, dup, po, on: !dup, id: newId() });
       }
+      // Link each plus-one to the person they come with: "Dante Wife" -> Dante, "Victoria's Michael" -> Victoria.
+      // Prefer the nearest row above it in your list, then anyone already in People.
+      rows.forEach((r, i) => {
+        if (!r.po) return;
+        const base = norm(r.name.includes("'s ") ? r.name.split("'s ")[0] : r.name.replace(relWord, " "));
+        if (!base) return;
+        const starts = (n) => n === base || n.startsWith(base + " ");
+        for (let j = i - 1; j >= 0 && !r.main; j--) if (!rows[j].po && starts(norm(rows[j].name))) r.main = { id: rows[j].dup ? null : rows[j].id, name: rows[j].name, row: rows[j] };
+        if (!r.main) { const pm = people.filter((x) => !x.withId && starts(fullName(x))); if (pm.length === 1) r.main = { id: pm[0].id, name: personName(pm[0]) }; }
+        if (r.main && !r.main.id) { const pm = people.find((x) => fullName(x) === norm(r.main.name)); r.main.id = pm ? pm.id : null; }
+        if (!r.main || !r.main.id) { r.main = null; r.on = false; }
+      });
       clear(preview);
       if (!rows.length) { imMsg.className = "small error"; imMsg.textContent = "Nothing to import. Paste the Name (and Unit) columns first."; return; }
       const list = h("ul", { class: "rsvp-list" });
       rows.forEach((r) => {
         const cb = h("input", { type: "checkbox", checked: r.on });
         cb.addEventListener("change", () => { r.on = cb.checked; upd(); });
-        const why = r.dup ? "already in People" : r.po ? "looks like a plus-one, unticked" : "";
+        const why = r.dup ? "already in People" : r.po ? (r.main ? `plus-one of ${r.main.name}` : "looks like a plus-one, but I couldn't tell whose: unticked") : "";
         list.append(h("li", { class: "rsvp-row" }, h("label", { class: "check" }, cb, h("span", {}, h("strong", {}, r.name), r.group ? ` · ${r.group}` : "")),
           why ? h("span", { class: "small muted" }, why) : null));
       });
@@ -818,9 +900,11 @@ async function showPeople() {
             const b = writeBatch(db);
             pick.slice(i, i + 400).forEach((r) => {
               const [first, ...rest] = r.name.split(" ");
-              const rec = { firstName: first, lastName: rest.join(" "), group: r.group || null, email: null, phone: null, notes: "", optIn: true,
+              const main = r.po && r.main && (!r.main.row || r.main.row.on || r.main.row.dup) ? r.main : null;
+              const rec = { firstName: first, lastName: rest.join(" "), group: r.group || null, email: null, phone: null, notes: "", optIn: !main,
+                withId: main ? main.id : null, withName: main ? main.name : null,
                 rsvpEvents: [], attendedEvents: [], addedBy: "import", createdAt: serverTimestamp(), updatedAt: serverTimestamp() };
-              const id = newId();
+              const id = r.id;
               b.set(doc(db, "people", id), rec);
               people.push({ ...rec, id, unsubscribed: false, canEmail: false });
             });
@@ -828,10 +912,10 @@ async function showPeople() {
           }
           people.sort((x, y) => `${x.lastName || ""} ${x.firstName || ""}`.localeCompare(`${y.lastName || ""} ${y.firstName || ""}`));
           imMsg.className = "small ok-note"; imMsg.textContent = `Imported ${pick.length}. Next: add phone numbers (step 2) or use Copy link for each person.`;
-          clear(preview); ta.value = ""; render();
+          clear(preview); ta.value = ""; render(); fillNames();
         } catch (e) { imMsg.className = "small error"; imMsg.textContent = e.message; go.disabled = false; }
       });
-      preview.append(h("p", { class: "small muted" }, `${rows.length} rows. Untick anyone you don't want. Plus-ones like "Dante Wife" are unticked; you can invite them through the main person.`), list, h("div", { class: "btn-row" }, go));
+      preview.append(h("p", { class: "small muted" }, `${rows.length} rows. Untick anyone you don't want. Plus-ones like "Dante Wife" are linked to the person they come with, so you can check off their attendance; they don't get their own invite.`), list, h("div", { class: "btn-row" }, go));
     });
 
     // Step 2: phone contacts (.vcf). Parsed here in your browser; only matched people get updated.
@@ -877,6 +961,7 @@ async function showPeople() {
       const matches = []; const missing = [];
       for (const p of people) {
         if (p.phone && p.email) continue;
+        if (mainOf(p, people)) continue; // plus-ones don't need their own contact details
         const k = fullName(p); if (!k) continue;
         const pw = k.split(" "); const pf = pw[0]; const pl = p.lastName ? norm(p.lastName).split(" ").pop() : "";
         let c = null; let sure = false; let why = "";
@@ -925,6 +1010,7 @@ async function showPeople() {
               const { id: _i, unsubscribed: _u, canEmail: _c, ...old } = m.p;
               await setDoc(doc(db, "people", id), { ...old, ...data }, { merge: true });
               await deleteDoc(doc(db, "people", m.p.id));
+              await relink(m.p.id, id);
               Object.assign(m.p, data, { id });
             } else {
               await setDoc(doc(db, "people", m.p.id), data, { merge: true });
