@@ -844,35 +844,71 @@ async function showPeople() {
         const lines = c.split(/\r?\n/);
         const val = (re) => lines.filter((l) => re.test(l)).map((l) => l.slice(l.indexOf(":") + 1).trim()).filter(Boolean);
         let fn = val(/^FN[;:]/i)[0] || "";
-        if (!fn) { const n = (val(/^N[;:]/i)[0] || "").split(";"); fn = `${n[1] || ""} ${n[0] || ""}`.trim(); }
+        const n = (val(/^N[;:]/i)[0] || "").split(";");
+        if (!fn) fn = `${n[1] || ""} ${n[0] || ""}`.trim();
+        const org = (val(/^ORG[;:]/i)[0] || "").replace(/;/g, " ");
+        const nick = val(/^NICKNAME[;:]/i)[0] || "";
         const tels = lines.filter((l) => /^(item\d+\.)?TEL[;:]/i.test(l));
         const cell = tels.find((l) => /CELL|IPHONE|MOBILE/i.test(l)) || tels[0];
         const phone = cell ? cell.slice(cell.indexOf(":") + 1).replace(/^tel:/i, "").trim() : "";
         const email = (val(/^(item\d+\.)?EMAIL[;:]/i)[0] || "").toLowerCase();
-        return { fn: fn.replace(/\\,/g, ","), key: norm(fn), first: norm(fn).split(" ")[0], phone, email };
+        fn = fn.replace(/\\,/g, ",");
+        // Every word in the contact's name, nickname, structured name and company, so "John & Mary Smith",
+        // "Smith, John", middle names and names filed under a company can still be found.
+        const words = new Set(norm(`${fn} ${nick} ${n.slice(0, 3).join(" ")} ${org}`).split(" ").filter((w) => w && w !== "and"));
+        const parts = norm(fn).split(" ");
+        return { fn, key: norm(fn), first: parts[0], last: norm(n[0] || "") || parts[parts.length - 1], words, phone, email };
       }).filter((c) => c.key && (c.phone || c.email));
       const byFull = new Map(); const byFirst = new Map();
       cards.forEach((c) => { byFull.set(c.key, [...(byFull.get(c.key) || []), c]); byFirst.set(c.first, [...(byFirst.get(c.first) || []), c]); });
-      const matches = [];
+      const NICK = [["william","bill","billy","will","willy","liam"],["robert","bob","bobby","rob","robbie","bert"],["richard","rick","ricky","dick","rich","richie"],["james","jim","jimmy","jamie"],["john","johnny","jack","jon"],["joseph","joe","joey"],["michael","mike","mikey","mick"],["thomas","tom","tommy"],["charles","charlie","chuck","chas"],["edward","ed","eddie","ted","ned"],["anthony","tony"],["daniel","dan","danny"],["david","dave","davey"],["steven","stephen","steve"],["christopher","chris","kit"],["matthew","matt"],["nicholas","nick","nicky"],["andrew","andy","drew"],["kenneth","ken","kenny"],["ronald","ron","ronnie"],["donald","don","donnie"],["gerald","gerry","jerry"],["lawrence","larry"],["leonard","len","lenny","leo"],["peter","pete"],["philip","phillip","phil"],["samuel","sam","sammy"],["timothy","tim","timmy"],["benjamin","ben","benny"],["alexander","alex","al","sandy"],["albert","al","bert"],["frederick","fred","freddy"],["francis","frank","fran"],["patrick","pat"],["gregory","greg"],["jeffrey","geoffrey","jeff"],["raymond","ray"],["eugene","gene"],["vincent","vince","vinny"],["victor","vic"],["walter","walt","wally"],["harold","harry","hal"],["henry","hank","harry"],["elizabeth","liz","lizzie","beth","betty","betsy","eliza","libby"],["margaret","maggie","meg","peggy","marge","margie","peg"],["katherine","catherine","kathryn","kate","katie","kathy","cathy","kat"],["patricia","pat","patty","trish","tricia"],["jennifer","jen","jenny"],["susan","sue","susie","suzanne"],["deborah","debra","deb","debbie"],["barbara","barb","barbie"],["dorothy","dot","dottie"],["rebecca","becky","becca"],["christine","christina","chris","tina","chrissy"],["victoria","vicky","tori"],["theresa","teresa","terry","tess"],["judith","judy"],["carolyn","carol","carole","caroline"],["joanne","joan","jo","joann"],["nancy","nan"],["eleanor","ellie","nora","elly"],["helen","nell"],["virginia","ginny","ginger"],["josephine","jo","josie"],["abigail","abby"],["samantha","sam"],["alexandra","alex","sandra","sandy","lexi"],["cynthia","cindy"],["pamela","pam"],["sandra","sandy"],["dianne","diane","diana","di"],["jeanette","jeannette","jean"],["ann","anne","anna","annie"],["mary","marie","molly"],["lucille","lucy"],["frances","fran","frannie"]];
+      const nickOf = new Map();
+      NICK.forEach((g) => g.forEach((x) => nickOf.set(x, new Set([...(nickOf.get(x) || []), ...g]))));
+      const sameFirst = (a, b) => a === b || (nickOf.get(a) || new Set()).has(b);
+      const dist = (a, b) => { // edit distance, for small spelling slips like Mathieson / Matheson
+        const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+        for (let j = 1; j <= b.length; j++) d[0][j] = j;
+        for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++)
+          d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+        return d[a.length][b.length];
+      };
+      const close = (a, b) => a === b || (a.length >= 4 && b.length >= 4 && dist(a, b) <= (Math.min(a.length, b.length) >= 7 ? 2 : 1));
+      const one = (arr) => (arr.length === 1 ? arr[0] : null);
+      const matches = []; const missing = [];
       for (const p of people) {
         if (p.phone && p.email) continue;
         const k = fullName(p); if (!k) continue;
-        let c = null; let sure = false;
+        const pw = k.split(" "); const pf = pw[0]; const pl = p.lastName ? norm(p.lastName).split(" ").pop() : "";
+        let c = null; let sure = false; let why = "";
         if ((byFull.get(k) || []).length === 1) { c = byFull.get(k)[0]; sure = true; }
-        else if (!p.lastName && (byFirst.get(k) || []).length === 1) c = byFirst.get(k)[0]; // first name only: a guess
-        if (!c) continue;
+        else if (pl) {
+          // Most to least likely; the first rule that finds exactly one contact wins. All of these are suggestions.
+          const tries = [
+            ["name found in a longer contact name", (x) => x.words.has(pf) && x.words.has(pl)],
+            ["nickname", (x) => x.words.has(pl) && [...x.words].some((w) => sameFirst(pf, w))],
+            ["similar spelling", (x) => (close(x.last, pl) && sameFirst(pf, x.first)) || (x.last === pl && close(x.first, pf))],
+            ["same last name and first initial", (x) => x.last === pl && x.first[0] === pf[0]],
+            ["same last name only", (x) => x.last === pl],
+          ];
+          for (const [label, test] of tries) { const hit = cards.filter(test); if (hit.length) { c = one(hit); if (c) why = label; break; } }
+        } else {
+          const hit = cards.filter((x) => sameFirst(pf, x.first));
+          c = one(hit); if (c) why = "first name only";
+        }
+        if (!c) { missing.push(p); continue; }
         const add = { phone: !p.phone && c.phone ? c.phone : null, email: !p.email && c.email && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(c.email) ? c.email : null };
-        if (add.phone || add.email) matches.push({ p, c, add, sure, on: sure });
+        if (add.phone || add.email) matches.push({ p, c, add, sure, why, on: sure }); else missing.push(p);
       }
+      matches.sort((a, b) => b.sure - a.sure);
       clear(vPrev);
-      if (!matches.length) { vPrev.append(h("p", { class: "small muted" }, `Read ${cards.length} contacts. No new matches by name.`)); return; }
+      if (!matches.length) { vPrev.append(h("p", { class: "small muted" }, `Read ${cards.length} contacts. No new matches by name. The people still missing a phone or email can be filled in with Edit.`)); return; }
       const list = h("ul", { class: "rsvp-list" });
       matches.forEach((m) => {
         const cb = h("input", { type: "checkbox", checked: m.on });
         cb.addEventListener("change", () => { m.on = cb.checked; });
         list.append(h("li", { class: "rsvp-row" }, h("label", { class: "check" }, cb,
           h("span", {}, h("strong", {}, `${m.p.firstName || ""} ${m.p.lastName || ""}`.trim()), m.p.group ? ` · ${m.p.group}` : "",
-            h("br"), h("span", { class: "small muted" }, `from contact "${m.c.fn}": ${[m.add.phone, m.add.email].filter(Boolean).join(", ")}${m.sure ? "" : " (first-name guess, check it)"}`)))));
+            h("br"), h("span", { class: "small muted" }, `from contact "${m.c.fn}": ${[m.add.phone, m.add.email].filter(Boolean).join(", ")}${m.sure ? "" : ` (suggestion: ${m.why}, check it)`}`)))));
       });
       const apply = h("button", { class: "btn primary", type: "button" }, "Add these numbers and emails");
       apply.addEventListener("click", async () => {
@@ -901,7 +937,11 @@ async function showPeople() {
         clear(vPrev).append(h("p", { class: "small ok-note" }, `Updated ${n} ${n === 1 ? "person" : "people"}. Nothing else from your contacts was saved.`));
         vcf.value = ""; render();
       });
-      vPrev.append(h("p", { class: "small muted" }, `Read ${cards.length} contacts and found ${matches.length} matches. Exact full-name matches are ticked; first-name-only guesses are not.`), list, h("div", { class: "btn-row" }, apply));
+      const sure = matches.filter((m) => m.sure).length;
+      vPrev.append(h("p", { class: "small muted" }, `Read ${cards.length} contacts. ${sure} exact name ${sure === 1 ? "match is" : "matches are"} ticked. ${matches.length - sure} ${matches.length - sure === 1 ? "suggestion is" : "suggestions are"} unticked: tick the ones that are right.`), list, h("div", { class: "btn-row" }, apply),
+        missing.length ? h("details", {}, h("summary", { class: "small" }, `${missing.length} people with no match in your contacts`),
+          h("p", { class: "small muted" }, "Add these by hand: click Edit on the person and type the phone or email, or use the \"No phone or email\" filter above."),
+          h("p", { class: "small" }, missing.map((p) => `${p.firstName || ""} ${p.lastName || ""}`.trim()).join(", "))) : null);
     });
 
     return h("details", { class: "panel" }, h("summary", { style: { cursor: "pointer", fontWeight: 600 } }, "Import your invite list"),
