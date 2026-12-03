@@ -684,6 +684,35 @@ async function showPeople() {
   });
   const list = h("ul", { class: "rsvp-list" });
   const count = h("h2", {});
+  // Attendance grid: one checkbox column per past program, saved on each click.
+  let grid = false;
+  const gridBox = h("div", { class: "grid-wrap" });
+  const gridBtn = h("button", { class: "btn", type: "button" }, "Mark past attendance");
+  gridBtn.addEventListener("click", () => { grid = !grid; gridBtn.textContent = grid ? "Back to list" : "Mark past attendance"; gridBtn.classList.toggle("primary", grid); render(); });
+  const shortDate = (d) => (d ? d.toLocaleDateString("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", ...(d.getFullYear() !== new Date().getFullYear() ? { year: "2-digit" } : {}) }) : "?");
+  function renderGrid(vis) {
+    clear(gridBox);
+    if (!pastEvs.length) { gridBox.append(h("p", { class: "muted small" }, "No past programs yet.")); return; }
+    const head = h("tr", {}, h("th", {}, "Name"), pastEvs.map((e) => h("th", { title: e.title }, shortDate(e.startsAt), h("div", { class: "small muted" }, e.title.length > 14 ? e.title.slice(0, 13) + "…" : e.title))));
+    const body = vis.map((p) => {
+      const cells = pastEvs.map((e) => {
+        const cb = h("input", { type: "checkbox", checked: (p.attendedEvents || []).includes(e.id), title: `${personName(p)} came to ${e.title}` });
+        cb.addEventListener("change", async () => {
+          cb.disabled = true;
+          try {
+            await setDoc(doc(db, "people", p.id), { attendedEvents: cb.checked ? arrayUnion(e.id) : arrayRemove(e.id), updatedAt: serverTimestamp() }, { merge: true });
+            const set = new Set(p.attendedEvents || []); if (cb.checked) set.add(e.id); else set.delete(e.id); p.attendedEvents = [...set];
+          } catch (err) { cb.checked = !cb.checked; alertLike(err.message); }
+          cb.disabled = false;
+        });
+        return h("td", {}, cb);
+      });
+      const main = mainOf(p, people);
+      return h("tr", {}, h("th", {}, personName(p) || p.email || p.phone, h("div", { class: "small muted" }, [p.group, main ? `plus-one of ${personName(main)}` : null].filter(Boolean).join(" · "))), cells);
+    });
+    gridBox.append(h("p", { class: "small muted" }, "Tick who came to each program. Each tick saves right away. Use the search box or filters above to narrow the list."),
+      h("table", { class: "att-grid" }, h("thead", {}, head), h("tbody", {}, body)));
+  }
 
   function visible() {
     const q = search.value.trim().toLowerCase();
@@ -700,6 +729,8 @@ async function showPeople() {
 
   function render() {
     const vis = visible();
+    list.hidden = grid; gridBox.hidden = !grid;
+    if (grid) renderGrid(vis);
     count.textContent = `People (${vis.length}${vis.length !== people.length ? ` of ${people.length}` : ""})`;
     clear(list);
     if (!vis.length) list.append(h("li", { class: "muted small" }, people.length ? "No matches." : "No one yet. RSVPs with an email appear here automatically, or add someone below."));
@@ -849,8 +880,8 @@ async function showPeople() {
   clear(root).append(
     h("div", { class: "panel" }, count,
       h("p", { class: "small muted" }, "Filled in automatically from RSVPs, plus anyone you add or import. \"Text\" opens Messages on your phone with an invite and their personal link (it fills in their details). \"Copy link\" copies just the link. To email everyone about a program, use Invite people on the event."),
-      h("div", { class: "btn-row" }, dl, copy),
-      h("div", { class: "field" }, search), filters, list),
+      h("div", { class: "btn-row" }, gridBtn, dl, copy),
+      h("div", { class: "field" }, search), filters, list, gridBox),
     form, importPanel, couplesPanel);
   render(); fillNames();
 

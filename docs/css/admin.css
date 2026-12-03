@@ -65,3 +65,12 @@ table.mail td, table.mail th { text-align: left; padding: 6px 4px; border-bottom
 [hidden] { display: none !important; }
 .plus-ones { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .toggle.small { min-width: 0; min-height: 34px; padding: 2px 10px; font-size: .85rem; }
+.grid-wrap { overflow-x: auto; }
+.att-grid { border-collapse: collapse; width: 100%; font-size: .95rem; }
+.att-grid th, .att-grid td { padding: 6px 8px; border-bottom: 1px solid var(--line); text-align: center; vertical-align: middle; }
+.att-grid thead th { position: sticky; top: 0; background: var(--card); white-space: nowrap; }
+.att-grid tbody th { text-align: left; font-weight: 600; }
+.att-grid thead th:first-child { text-align: left; }
+.att-grid input[type=checkbox] { width: 24px; height: 24px; cursor: pointer; }
+.att-grid tbody tr:hover { background: rgba(0,0,0,.03); }
+@media (max-width: 500px) { .att-grid thead .small { display: none; } .att-grid th, .att-grid td { padding: 6px 4px; } }
