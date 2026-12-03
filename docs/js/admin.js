@@ -747,7 +747,7 @@ async function showPeople() {
       const rs = (p.rsvpEvents || []).length, came = (p.attendedEvents || []).length;
       const main = mainOf(p, people);
       const comps = main ? [] : companionsOf(p, people);
-      const status = main ? `plus-one of ${personName(main)}` : !p.email && !p.phone ? "no phone or email yet" : !p.email ? "no email yet" : p.unsubscribed ? "unsubscribed" : p.optIn ? "OK to email" : "not opted in";
+      const status = [main ? `plus-one of ${personName(main)}` : null, main && !p.email && !p.phone ? null : !p.email && !p.phone ? "no phone or email yet" : !p.email ? "no email yet" : p.unsubscribed ? "unsubscribed" : p.optIn ? "OK to email" : "not opted in"].filter(Boolean).join(" · ");
       const meta = [p.group, p.email, p.phone, status, comps.length ? `brings ${comps.map(personName).join(", ")}` : null,
         rs ? `${rs} RSVP${rs > 1 ? "s" : ""}, came ${came}` : came ? `came ${came}` : main ? null : "not on record yet"].filter(Boolean).join(" · ");
       const link = h("button", { class: "btn small", type: "button", title: "Personal link that fills in their details. Paste it into a text or email." }, "Copy link");
@@ -778,7 +778,7 @@ async function showPeople() {
         h("div", { class: "who" }, h("div", { class: "name" }, `${p.firstName || ""} ${p.lastName || ""}`.trim() || p.email || p.phone),
           h("div", { class: "meta" }, meta), progs ? h("div", { class: "meta" }, progs) : null,
           p.notes ? h("div", { class: "meta" }, `Note: ${p.notes}`) : null),
-        h("div", { class: "row-actions" }, main ? null : text, main ? null : link, edit, del)));
+        h("div", { class: "row-actions" }, text, main && !p.email && !p.phone ? null : link, edit, del)));
     });
   }
   search.addEventListener("input", render);
