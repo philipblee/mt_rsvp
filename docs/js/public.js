@@ -20,6 +20,8 @@ init().catch((err) => {
 
 const params = new URLSearchParams(location.search);
 let autoOpen = null; // { eventId, mode } from an invite link
+// The building manager's email link (?from=building): upcoming programs only, and RSVPs are tagged so you can count them.
+const fromBuilding = params.get("from") === "building";
 
 async function init() {
   try {
@@ -67,7 +69,7 @@ async function init() {
   } else {
     app.append(h("p", { class: "muted center" }, "The next program will be announced here soon."));
   }
-  if (past.length) {
+  if (past.length && !fromBuilding) {
     app.append(h("h2", { class: "section-divider" }, h("span", {}, "Past programs")));
     past.forEach((e) => app.append(eventCard(e, true)));
   }
@@ -264,6 +266,7 @@ function rsvpForm(e, wrap) {
       optIn: f.get("optIn") === "on",
       timeZone: viewerTz(),
       source: "web",
+      ...(fromBuilding ? { via: "building" } : {}),
       createdBy: "guest",
       attended: false,
       createdAt: serverTimestamp(),
