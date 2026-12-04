@@ -75,3 +75,5 @@ table.mail td, table.mail th { text-align: left; padding: 6px 4px; border-bottom
 .att-grid tbody tr:hover { background: rgba(0,0,0,.03); }
 @media (max-width: 500px) { .att-grid thead .small { display: none; } .att-grid th, .att-grid td { padding: 6px 4px; } }
 .att-grid .tally { font-size: .8rem; font-weight: 700; color: var(--ok); margin-top: 2px; }
+.att-grid .flag-col { background: rgba(140,47,57,.05); font-size: .85rem; }
+.att-grid thead .flag-col { line-height: 1.15; }
