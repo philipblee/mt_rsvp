@@ -189,7 +189,7 @@ function openLightbox(im, title) {
 
 function rsvpSection(e) {
   const wrap = h("section", { class: "rsvp" });
-  const open = h("button", { class: "btn primary big", type: "button" }, "RSVP");
+  const open = h("button", { class: "btn primary big", type: "button" }, "RSVP: count me in");
   open.addEventListener("click", () => { open.remove(); wrap.append(rsvpForm(e, wrap)); });
   wrap.append(open);
   return wrap;
@@ -225,7 +225,8 @@ function rsvpForm(e, wrap) {
     // Honeypot: humans never see or fill this.
     h("div", { class: "hp", "aria-hidden": "true" }, h("label", {}, "Website", h("input", { name: "website", tabindex: "-1", autocomplete: "off" }))),
     err,
-    h("button", { class: "btn primary big", type: "submit" }, "Send RSVP"),
+    h("p", { class: "small muted center" }, "Tap the button to save your spot. You'll get a confirmation email."),
+    h("button", { class: "btn primary big", type: "submit" }, "✓ Yes, I'm coming!"),
   );
 
   // Returning guest on this device: fill in what they typed last time and fold those fields away.
@@ -248,7 +249,7 @@ function rsvpForm(e, wrap) {
       form.elements.firstName.focus();
     });
     const welcome = h("p", { class: "welcome" },
-      saved.email ? "Welcome back! RSVP as " : `Hi ${saved.firstName}! Just add your email below. `,
+      saved.email ? "Welcome back! Your details are filled in, so just tap \"Yes, I'm coming!\" below. You're RSVPing as " : `Hi ${saved.firstName}! Just add your email, then tap "Yes, I'm coming!" `,
       saved.email ? h("strong", {}, `${saved.firstName} ${saved.lastName || ""}`.trim()) : null, saved.email ? ` (${saved.email}). ` : "",
       saved.email ? edit : null, saved.email ? " · " : "", notYou);
     form.prepend(welcome);
@@ -288,7 +289,7 @@ function rsvpForm(e, wrap) {
       ref = await addDoc(collection(db, "rsvps"), data);
     } catch (e2) {
       console.error(e2);
-      btn.disabled = false; btn.textContent = "Send RSVP";
+      btn.disabled = false; btn.textContent = "✓ Yes, I'm coming!";
       err.textContent = "Sorry, that didn't go through. Please try again in a moment.";
       return;
     }

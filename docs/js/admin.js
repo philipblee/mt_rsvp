@@ -506,6 +506,17 @@ function rsvpPanel(eventId, ev) {
         });
         actions.append(resend);
       }
+      // Party size: fix it right here (e.g. a plus-one who isn't coming this time).
+      const ps = Number(r.partySize) || 1;
+      const size = h("select", { class: "party-select", title: "Party size" },
+        Array.from({ length: Math.max(10, ps) }, (_, i) => h("option", { value: i + 1, selected: i + 1 === ps }, i ? `Party of ${i + 1}` : "Just 1")));
+      size.addEventListener("change", async () => {
+        size.disabled = true;
+        try { await updateDoc(doc(db, "rsvps", r.id), { partySize: parseInt(size.value, 10) }); }
+        catch (e) { alertLike(e.message); size.value = String(ps); }
+        size.disabled = false;
+      });
+      actions.prepend(size);
       const del = h("button", { class: "btn small danger", type: "button", title: "Delete" }, "×");
       del.addEventListener("click", () => { if (confirm(`Remove ${r.firstName} ${r.lastName}?`)) deleteDoc(doc(db, "rsvps", r.id)); });
       actions.append(del);
@@ -757,7 +768,7 @@ function invitePanel(eventId, ev) {
   });
   preview();
   return h("div", { class: "panel" }, h("h2", {}, "Invite people"),
-    h("p", { class: "small muted" }, `Emails everyone on the People list who's OK to email, with a personal "RSVP${ev.zoomEnabled ? " in person\" and \"RSVP on Zoom" : ""}" button${ev.zoomEnabled ? "s" : ""}.${ev.zoomEnabled ? "" : " No Zoom this time, so Zoom-only people are skipped."} Their details are filled in, so they just tap Send RSVP. Each person is only invited once per program.`),
+    h("p", { class: "small muted" }, `Emails everyone on the People list who's OK to email, with a personal "RSVP${ev.zoomEnabled ? " in person\" and \"RSVP on Zoom" : ""}" button${ev.zoomEnabled ? "s" : ""}.${ev.zoomEnabled ? "" : " No Zoom this time, so Zoom-only people are skipped."} Their details are filled in, so they just tap "Yes, I'm coming!". Each person is only invited once per program.`),
     status, h("div", { class: "btn-row" }, test, sendBtn), msg);
 }
 
