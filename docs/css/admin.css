@@ -77,3 +77,10 @@ table.mail td, table.mail th { text-align: left; padding: 6px 4px; border-bottom
 .att-grid .tally { font-size: .8rem; font-weight: 700; color: var(--ok); margin-top: 2px; }
 .att-grid .flag-col { background: rgba(140,47,57,.05); font-size: .85rem; }
 .att-grid thead .flag-col { line-height: 1.15; }
+/* Phones: buttons go on their own line under the name instead of covering it. */
+@media (max-width: 600px) {
+  .rsvp-row { flex-wrap: wrap; }
+  .rsvp-row .who { flex: 1 1 calc(100% - 110px); }
+  .rsvp-row .row-actions { flex: 1 1 100%; justify-content: flex-end; flex-wrap: wrap; }
+  .rsvp-row .meta { white-space: normal; }
+}

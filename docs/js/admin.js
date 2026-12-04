@@ -361,6 +361,7 @@ async function showEvent(id, opts = {}) {
     h("div", { class: "btn-row" }, back),
     h("h2", { style: { margin: "4px 0 12px" } }, ev.title || "(untitled)"),
     rsvpPanel(eventId, ev),
+    textInvitePanel(eventId, ev),
     invitePanel(eventId, ev),
     details,
   );
@@ -606,6 +607,114 @@ function rsvpPanel(eventId, ev) {
     rows = snap.docs.map((d) => ({ id: d.id, ...d.data(), source: srcOf(d.data()) }));
     render();
     if (people.length) mapMains().then(render);
+  });
+  return panel;
+}
+
+let unsubText = null;
+// ---- Invite by text, from inside the event: who you've texted, who has RSVP'd, in batches.
+function textInvitePanel(eventId, ev) {
+  const panel = h("details", { class: "panel", open: true }, h("summary", { style: { cursor: "pointer", fontWeight: 600 } }, "Invite by text"));
+  const when = toDate(ev.startsAt);
+  const whenTxt = when ? when.toLocaleDateString("en-US", { timeZone: "America/New_York", weekday: "short", month: "short", day: "numeric" }) : "";
+  const live = ev.status === "published" && ev.rsvpsOpen && !ev.happened;
+  panel.append(h("p", { class: "small muted" }, live
+    ? `Open this on your phone and tap Text: Messages opens with an invite to ${ev.title}${whenTxt ? ` on ${whenTxt}` : ""} and their personal link, which opens this program's RSVP form with their details filled in. Each tap is remembered, so you can go in batches.`
+    : "Publish the event and open RSVPs before texting invites."));
+  if (!live) return panel;
+  let people = []; let rsvps = []; let filter = "todo";
+  const list = h("ul", { class: "rsvp-list" });
+  const counts = h("p", { class: "small" });
+  const search = h("input", { type: "search", placeholder: "Search name or unit" });
+  const filters = h("div", { class: "filters" });
+  [["todo", "Not texted yet"], ["texted", "Texted, no RSVP yet"], ["going", "RSVP'd"], ["all", "Everyone"]].forEach(([k, label]) => {
+    const c = h("button", { class: "chip" + (k === filter ? " on" : ""), type: "button" }, label);
+    c.addEventListener("click", () => { filter = k; filters.querySelectorAll(".chip").forEach((x) => x.classList.toggle("on", x === c)); render(); });
+    filters.append(c);
+  });
+  search.addEventListener("input", () => render());
+  let going = new Set();
+  async function computeGoing() {
+    const ids = new Set();
+    for (const r of rsvps) {
+      if (r.personId) { ids.add(r.personId); continue; }
+      if (r.email) { const k = await emailKey(r.email); if (people.some((p) => p.id === k)) { ids.add(k); continue; } }
+      const m = people.filter((p) => normName(personName(p)) === normName(`${r.firstName || ""} ${r.lastName || ""}`));
+      if (m.length === 1) ids.add(m[0].id);
+    }
+    going = ids;
+  }
+  const textedAt = (p) => toDate(p.texted && p.texted[eventId]);
+  async function link(p) {
+    if (!p.token) {
+      const t = [...crypto.getRandomValues(new Uint8Array(16))].map((x) => x.toString(16).padStart(2, "0")).join("");
+      await setDoc(doc(db, "people", p.id), { token: t }, { merge: true }); p.token = t;
+    }
+    let base = settings.siteUrl || DEFAULTS.siteUrl;
+    if (USE_EMULATOR) base = new URL("../", location.href).href;
+    return `${base}?g=${p.token}&e=${encodeURIComponent(eventId)}`;
+  }
+  async function markTexted(p) {
+    await setDoc(doc(db, "people", p.id), { texted: { [eventId]: serverTimestamp() } }, { merge: true });
+    p.texted = { ...(p.texted || {}), [eventId]: new Date() };
+  }
+  function render() {
+    const q = search.value.trim().toLowerCase();
+    const pool = people.filter((p) => !mainOf(p, people) && !(p.remoteOnly && !ev.zoomEnabled));
+    const nGoing = pool.filter((p) => going.has(p.id)).length;
+    const nTexted = pool.filter((p) => !going.has(p.id) && textedAt(p)).length;
+    counts.textContent = `${pool.length} people · ${nTexted} texted, waiting · ${nGoing} RSVP'd · ${pool.length - nTexted - nGoing} not texted yet`;
+    const vis = pool.filter((p) => {
+      if (q && !`${personName(p)} ${p.group || ""}`.toLowerCase().includes(q)) return false;
+      if (filter === "todo") return !going.has(p.id) && !textedAt(p);
+      if (filter === "texted") return !going.has(p.id) && !!textedAt(p);
+      if (filter === "going") return going.has(p.id);
+      return true;
+    });
+    clear(list);
+    if (!vis.length) list.append(h("li", { class: "muted small" }, "No one here."));
+    vis.forEach((p) => {
+      const t = textedAt(p);
+      const status = going.has(p.id) ? "✓ RSVP'd" : t ? `texted ${t.toLocaleDateString("en-US", { month: "short", day: "numeric" })}` : p.phone ? "" : "no phone: use Copy link";
+      const comps = companionsOf(p, people);
+      const actions = h("div", { class: "row-actions" });
+      if (p.phone) {
+        const b = h("button", { class: "btn small" + (t ? "" : " primary"), type: "button" }, t ? "Text again" : "Text");
+        b.addEventListener("click", async () => {
+          try {
+            const l = await link(p);
+            const body = `Hi ${p.firstName || ""}! You're invited to ${ev.title}${whenTxt ? ` on ${whenTxt}` : ""}. RSVP here (your details are filled in): ${l}`;
+            const num = String(p.phone).replace(/[^\d+]/g, "");
+            const sep = /iPhone|iPad|iPod|Macintosh/.test(navigator.userAgent) ? "&" : "?";
+            await markTexted(p);
+            location.href = `sms:${num}${sep}body=${encodeURIComponent(body)}`;
+            render();
+          } catch (e) { alertLike(e.message); }
+        });
+        actions.append(b);
+      }
+      const copy = h("button", { class: "btn small", type: "button" }, "Copy link");
+      copy.addEventListener("click", async () => {
+        try { await navigator.clipboard.writeText(await link(p)); await markTexted(p); copy.textContent = "Copied!"; setTimeout(render, 1200); }
+        catch (e) { copy.textContent = "Copy failed"; }
+      });
+      actions.append(copy);
+      list.append(h("li", { class: "rsvp-row" },
+        h("div", { class: "who" }, h("div", { class: "name" }, personName(p) || p.email || p.phone),
+          h("div", { class: "meta" }, [p.group, comps.length ? `+ ${comps.map(personName).join(", ")}` : null, status].filter(Boolean).join(" · "))),
+        actions));
+    });
+  }
+  panel.append(counts, h("div", { class: "field" }, search), filters, list);
+  getDocs(collection(db, "people")).then(async (ps) => {
+    people = ps.docs.map((d) => ({ id: d.id, ...d.data() }))
+      .sort((x, y) => `${x.lastName || ""} ${x.firstName || ""}`.localeCompare(`${y.lastName || ""} ${y.firstName || ""}`));
+    await computeGoing(); render();
+  });
+  if (unsubText) unsubText();
+  unsubText = onSnapshot(query(collection(db, "rsvps"), where("eventId", "==", eventId)), async (snap) => {
+    rsvps = snap.docs.map((d) => d.data());
+    if (people.length) { await computeGoing(); render(); }
   });
   return panel;
 }
@@ -948,6 +1057,7 @@ async function showPeople() {
 
   clear(root).append(
     h("div", { class: "panel" }, count,
+      nextEv ? h("p", { class: "small" }, "Text buttons here invite to ", h("strong", {}, nextEv.title), ` (${nextEv.startsAt.toLocaleDateString("en-US", { timeZone: "America/New_York", month: "short", day: "numeric" })}), the next open program. To text in batches and see who has RSVP'd, use Invite by text on the event.`) : null,
       h("p", { class: "small muted" }, "Filled in automatically from RSVPs, plus anyone you add or import. \"Text\" opens Messages on your phone with an invite and their personal link (it fills in their details). \"Copy link\" copies just the link. To email everyone about a program, use Invite people on the event."),
       h("div", { class: "btn-row" }, gridBtn, dl, copy),
       h("div", { class: "field" }, search), filters, list, gridBox),

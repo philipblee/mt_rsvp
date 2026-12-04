@@ -80,9 +80,13 @@ async function init() {
       btn.click();
       const radio = card.querySelector(`input[name=mode][value="${autoOpen.mode}"]`);
       if (radio) radio.checked = true;
-      card.querySelector(".rsvp").scrollIntoView({ behavior: "smooth", block: "start" });
-      const send = card.querySelector(".rsvp-form button[type=submit]");
-      if (send && card.querySelector("input[name=email]").value) send.focus({ preventScroll: true });
+      // Wait for the flyer to load first: if it loads after the scroll, the page jumps and a tap on Send can miss.
+      const img = card.querySelector("img.cover");
+      const go = () => card.querySelector(".rsvp").scrollIntoView({ behavior: "auto", block: "start" });
+      if (img && !img.complete) {
+        let done = false; const once = () => { if (!done) { done = true; go(); } };
+        img.addEventListener("load", once); img.addEventListener("error", once); setTimeout(once, 2500);
+      } else go();
     }
   }
 }
@@ -116,7 +120,7 @@ function eventCard(e, past) {
   const cover = imgs[0];
   const card = h("article", { class: "event-card" + (past ? " past" : " upcoming"), id: `e-${e.id}` });
 
-  if (cover && !past) card.append(h("img", { class: "cover", src: cover.url, alt: e.title, loading: "lazy" }));
+  if (cover && !past) card.append(h("img", { class: "cover", src: cover.url, alt: e.title, loading: "eager" }));
 
   const head = h("div", { class: "event-body" },
     h("p", { class: "event-date" }, fmtDate(e.startsAt)),

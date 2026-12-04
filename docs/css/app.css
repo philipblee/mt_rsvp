@@ -153,3 +153,5 @@ fieldset.mode legend { font-weight: 600; font-size: .92rem; padding: 0 4px; }
 .rsvp-form .welcome { margin: 0 0 4px; }
 .welcome-banner { margin: 0 0 16px; padding: 12px 14px; border-radius: 10px; background: var(--accent-soft); border: 1px solid var(--accent); line-height: 1.5; }
 .version-tag { margin-top: 10px; font-size: .72rem; color: var(--muted); opacity: .7; text-align: center; }
+/* Taps register on the first try on phones (no double-tap-zoom delay or swallowed taps). */
+button, .btn, a, input, select, label { touch-action: manipulation; }
