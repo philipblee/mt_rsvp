@@ -586,7 +586,7 @@ function invitePanel(eventId, ev) {
       const r = (await call("preview")).data;
       count = r.count;
       status.textContent = `${r.count} ${r.count === 1 ? "person" : "people"} to invite (OK to email, not yet RSVP'd, not yet invited).`
-        + (r.alreadyRsvpd ? ` ${r.alreadyRsvpd} already RSVP'd.` : "") + (r.alreadyInvited ? ` ${r.alreadyInvited} already invited.` : "");
+        + (r.alreadyRsvpd ? ` ${r.alreadyRsvpd} already RSVP'd.` : "") + (r.alreadyInvited ? ` ${r.alreadyInvited} already invited.` : "") + (r.remoteSkipped ? ` ${r.remoteSkipped} Zoom-only people skipped (no Zoom this time).` : "");
       sendBtn.disabled = !count;
       sendBtn.textContent = count ? `Send invites to ${count}` : "Send invites";
     } catch (e) { status.textContent = e.message; }
@@ -609,7 +609,7 @@ function invitePanel(eventId, ev) {
   });
   preview();
   return h("div", { class: "panel" }, h("h2", {}, "Invite people"),
-    h("p", { class: "small muted" }, "Emails everyone on the People list who's OK to email, with personal \"RSVP in person\" and \"RSVP on Zoom\" buttons. Their details are filled in, so they just tap Send RSVP. Each person is only invited once per program."),
+    h("p", { class: "small muted" }, `Emails everyone on the People list who's OK to email, with a personal "RSVP${ev.zoomEnabled ? " in person\" and \"RSVP on Zoom" : ""}" button${ev.zoomEnabled ? "s" : ""}.${ev.zoomEnabled ? "" : " No Zoom this time, so Zoom-only people are skipped."} Their details are filled in, so they just tap Send RSVP. Each person is only invited once per program.`),
     status, h("div", { class: "btn-row" }, test, sendBtn), msg);
 }
 
@@ -677,7 +677,7 @@ async function showPeople() {
   let filter = "all";
   const search = h("input", { type: "search", placeholder: "Search name, email or phone" });
   const filters = h("div", { class: "filters" });
-  [["all", "Everyone"], ["email", "OK to email"], ["came", "Has attended"], ["never", "Not on record yet"], ["nocontact", "No phone or email"], ["plus", "Plus-ones"]].forEach(([k, label]) => {
+  [["all", "Everyone"], ["email", "OK to email"], ["came", "Has attended"], ["never", "Not on record yet"], ["nocontact", "No phone or email"], ["plus", "Plus-ones"], ["remote", "Zoom only"]].forEach(([k, label]) => {
     const c = h("button", { class: "chip" + (k === filter ? " on" : ""), type: "button" }, label);
     c.addEventListener("click", () => { filter = k; filters.querySelectorAll(".chip").forEach((x) => x.classList.toggle("on", x === c)); render(); });
     filters.append(c);
@@ -729,6 +729,7 @@ async function showPeople() {
       if (q && !`${p.firstName || ""} ${p.lastName || ""} ${p.email || ""} ${p.phone || ""} ${p.group || ""}`.toLowerCase().includes(q)) return false;
       if (filter === "nocontact") return !p.email && !p.phone && !mainOf(p, people);
       if (filter === "plus") return !!mainOf(p, people);
+      if (filter === "remote") return !!p.remoteOnly;
       if (filter === "email") return p.canEmail;
       if (filter === "came") return (p.attendedEvents || []).length > 0;
       if (filter === "never") return !(p.rsvpEvents || []).length && !(p.attendedEvents || []).length;
@@ -748,7 +749,7 @@ async function showPeople() {
       const main = mainOf(p, people);
       const comps = main ? [] : companionsOf(p, people);
       const status = [main ? `plus-one of ${personName(main)}` : null, main && !p.email && !p.phone ? null : !p.email && !p.phone ? "no phone or email yet" : !p.email ? "no email yet" : p.unsubscribed ? "unsubscribed" : p.optIn ? "OK to email" : "not opted in"].filter(Boolean).join(" · ");
-      const meta = [p.group, p.email, p.phone, status, comps.length ? `brings ${comps.map(personName).join(", ")}` : null,
+      const meta = [p.group, p.remoteOnly ? "Zoom only" : null, p.email, p.phone, status, comps.length ? `brings ${comps.map(personName).join(", ")}` : null,
         rs ? `${rs} RSVP${rs > 1 ? "s" : ""}, came ${came}` : came ? `came ${came}` : main ? null : "not on record yet"].filter(Boolean).join(" · ");
       const link = h("button", { class: "btn small", type: "button", title: "Personal link that fills in their details. Paste it into a text or email." }, "Copy link");
       link.addEventListener("click", async () => {
@@ -791,6 +792,7 @@ async function showPeople() {
     group: h("input", { placeholder: "Unit or group (e.g. 1604, Family, Friends 3)" }),
     optIn: h("input", { type: "checkbox", checked: true }),
     withName: h("input", { placeholder: "Plus-one of (main person's name, optional)", list: "people-names", autocomplete: "off" }),
+    remoteOnly: h("input", { type: "checkbox" }),
   };
   const pastEvs = evs.filter((e) => e.status === "published" && (e.happened || (e.startsAt && e.startsAt < new Date()))).sort((a, b) => a.startsAt - b.startsAt);
   const pastBoxes = pastEvs.map((e) => ({ id: e.id, cb: h("input", { type: "checkbox" }) }));
@@ -807,7 +809,7 @@ async function showPeople() {
     formTitle.textContent = `Edit ${p.firstName || p.email || p.phone}`;
     f.firstName.value = p.firstName || ""; f.lastName.value = p.lastName || ""; f.email.value = p.email || "";
     updSave();
-    f.phone.value = p.phone || ""; f.notes.value = p.notes || ""; f.group.value = p.group || ""; f.optIn.checked = !!p.optIn;
+    f.phone.value = p.phone || ""; f.notes.value = p.notes || ""; f.group.value = p.group || ""; f.optIn.checked = !!p.optIn; f.remoteOnly.checked = !!p.remoteOnly;
     const m = mainOf(p, people); f.withName.value = m ? personName(m) : p.withName || "";
     pastBoxes.forEach((x) => { x.cb.checked = (p.attendedEvents || []).includes(x.id); });
     form.scrollIntoView({ behavior: "smooth" });
@@ -816,6 +818,7 @@ async function showPeople() {
     h("div", { class: "grid2" }, f.firstName, f.lastName), h("div", { class: "grid2" }, f.email, f.phone), h("div", { class: "grid2" }, f.group, f.notes),
     f.withName, namesList, pastField,
     h("label", { class: "check" }, f.optIn, h("span", {}, "OK to email announcements")),
+    h("label", { class: "check" }, f.remoteOnly, h("span", {}, "Zoom/remote only (doesn't come in person; skipped by invite emails for in-person-only programs)")),
     h("p", { class: "small muted" }, "Only a name is required. Add a phone to use Text, or an email for invite emails. For a plus-one, fill in \"Plus-one of\" and they come along on that person's RSVP, with their own attendance check-off. When someone RSVPs from your link, the email they enter is saved here."),
     msg, save);
   // Save stays grey until something is typed.
@@ -839,7 +842,7 @@ async function showPeople() {
     const existing = people.find((x) => x.id === id) || null;
     const data = {
       email: email || null, firstName: f.firstName.value.trim(), lastName: f.lastName.value.trim(), phone: phone || null,
-      notes: f.notes.value.trim(), group: f.group.value.trim() || null, optIn: f.optIn.checked, updatedAt: serverTimestamp(),
+      notes: f.notes.value.trim(), group: f.group.value.trim() || null, optIn: f.optIn.checked, remoteOnly: f.remoteOnly.checked, updatedAt: serverTimestamp(),
       withId: mainP ? mainP.id : null, withName: mainP ? personName(mainP) : null,
       attendedEvents: [...new Set([...((prev || existing || {}).attendedEvents || []).filter((id) => !pastBoxes.some((x) => x.id === id)),
         ...pastBoxes.filter((x) => x.cb.checked).map((x) => x.id)])],
@@ -861,6 +864,7 @@ async function showPeople() {
       people = [...people.filter((x) => x.id !== id && (!prev || x.id !== prev.id)), merged].sort((x, y) => `${x.lastName} ${x.firstName}`.localeCompare(`${y.lastName} ${y.firstName}`));
       msg.className = "small ok-note"; msg.textContent = existing || prev ? "Updated." : "Added.";
       Object.values(f).forEach((i) => { if (i.type === "checkbox") i.checked = true; else i.value = ""; });
+      f.remoteOnly.checked = false;
       pastBoxes.forEach((x) => { x.cb.checked = false; });
       formTitle.textContent = "Add a potential attendee";
       editingId = null;
@@ -871,9 +875,9 @@ async function showPeople() {
   const dl = h("button", { class: "btn primary", type: "button" }, "Download CSV (shown)");
   dl.addEventListener("click", () => {
     const q = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
-    const rows = visible().map((p) => [p.firstName, p.lastName, p.group, (mainOf(p, people) ? personName(mainOf(p, people)) : ""), p.email, p.phone, p.canEmail ? "yes" : "no",
+    const rows = visible().map((p) => [p.firstName, p.lastName, p.group, (mainOf(p, people) ? personName(mainOf(p, people)) : ""), p.remoteOnly ? "yes" : "", p.email, p.phone, p.canEmail ? "yes" : "no",
       (p.rsvpEvents || []).length, (p.attendedEvents || []).length, [...new Set(p.rsvpEvents || [])].map((id) => titles[id] || id).join("; "), p.notes].map(q).join(","));
-    const csv = ["First,Last,Unit/group,Plus-one of,Email,Phone,OK to email,RSVPs,Attended,Programs,Notes", ...rows].join("\r\n");
+    const csv = ["First,Last,Unit/group,Plus-one of,Zoom only,Email,Phone,OK to email,RSVPs,Attended,Programs,Notes", ...rows].join("\r\n");
     const a = h("a", { href: URL.createObjectURL(new Blob([csv], { type: "text/csv" })), download: "people.csv" });
     document.body.append(a); a.click(); a.remove();
   });

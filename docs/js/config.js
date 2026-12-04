@@ -12,7 +12,7 @@ export const firebaseConfig = {
 export const FUNCTIONS_REGION = "us-central1";
 
 // Shown in the page footers. Bump with every release so you can tell the new version is live.
-export const VERSION = "v1.14 · Dec 3, 2026";
+export const VERSION = "v1.15 · Dec 4, 2026";
 
 // Defaults. Site name and party size cap can be changed in Admin > Settings.
 export const DEFAULTS = {

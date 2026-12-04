@@ -308,16 +308,17 @@ exports.sendInvites = onCall({ secrets: MAIL_SECRETS, timeoutSeconds: 540 }, asy
   ]);
   const unsub = new Set(unsubs.docs.map((d) => d.data().email));
   const going = new Set(rsvps.docs.map((d) => (d.data().email || "").toLowerCase()).filter(Boolean));
-  let alreadyInvited = 0, alreadyRsvpd = 0;
+  let alreadyInvited = 0, alreadyRsvpd = 0, remoteSkipped = 0;
   const todo = [];
   for (const d of people.docs) {
     const p = d.data();
     if (!p.email || !p.optIn || unsub.has(p.email)) continue;
+    if (p.remoteOnly && !ev.zoomEnabled) { remoteSkipped++; continue; } // Zoom-only people, in-person-only program
     if (going.has(p.email)) { alreadyRsvpd++; continue; }
     if ((p.invitedEvents || []).includes(eventId)) { alreadyInvited++; continue; }
     todo.push(d);
   }
-  if (mode !== "send") return { count: todo.length, alreadyInvited, alreadyRsvpd };
+  if (mode !== "send") return { count: todo.length, alreadyInvited, alreadyRsvpd, remoteSkipped };
 
   const LIMIT = 400; // Gmail allows ~500 a day
   let sent = 0; const failed = [];

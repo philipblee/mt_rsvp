@@ -126,7 +126,7 @@ function eventCard(e, past) {
   if (!past) {
     head.append(h("ul", { class: "times" },
       h("li", {}, h("strong", {}, "Doors & appetizers: "), timeWithLocal(e.startsAt)),
-      h("li", {}, h("strong", {}, "Program & Zoom: "), timeWithLocal(e.zoomStartsAt)),
+      h("li", {}, h("strong", {}, e.zoomEnabled ? "Program & Zoom: " : "Program starts: "), timeWithLocal(e.zoomStartsAt)),
       h("li", {}, h("strong", {}, "Where: "), e.location || DEFAULTS.location, e.zoomEnabled ? " · or on Zoom" : ""),
     ));
   } else {
@@ -199,15 +199,15 @@ function rsvpForm(e, wrap) {
       field("First name", h("input", { name: "firstName", autocomplete: "given-name", required: true, maxlength: 40 })),
       field("Last name", h("input", { name: "lastName", autocomplete: "family-name", required: true, maxlength: 40 })),
     ),
-    h("fieldset", { class: "mode" },
-      h("legend", {}, "How will you join?"),
-      h("label", { class: "choice" }, h("input", { type: "radio", name: "mode", value: "in-person", checked: true }),
-        h("span", {}, h("strong", {}, "In person"), h("small", {}, ` doors ${timeWithLocal(e.startsAt)}`))),
-      e.zoomEnabled
-        ? h("label", { class: "choice" }, h("input", { type: "radio", name: "mode", value: "zoom" }),
-          h("span", {}, h("strong", {}, "Zoom"), h("small", {}, ` starts ${timeWithLocal(e.zoomStartsAt)}`)))
-        : h("p", { class: "muted small" }, "Zoom isn't offered for this program."),
-    ),
+    // In person only (no Zoom link set on the event): no choice to make, so no question.
+    e.zoomEnabled
+      ? h("fieldset", { class: "mode" },
+        h("legend", {}, "How will you join?"),
+        h("label", { class: "choice" }, h("input", { type: "radio", name: "mode", value: "in-person", checked: true }),
+          h("span", {}, h("strong", {}, "In person"), h("small", {}, ` doors ${timeWithLocal(e.startsAt)}`))),
+        h("label", { class: "choice" }, h("input", { type: "radio", name: "mode", value: "zoom" }),
+          h("span", {}, h("strong", {}, "Zoom"), h("small", {}, ` starts ${timeWithLocal(e.zoomStartsAt)}`))))
+      : h("input", { type: "hidden", name: "mode", value: "in-person" }),
     h("div", { class: "row2" },
       field("Party size", h("select", { name: "partySize" }, sizeOpts)),
       field("Phone (optional)", h("input", { name: "phone", type: "tel", autocomplete: "tel", maxlength: 30 })),
@@ -371,11 +371,12 @@ async function showManage(rsvpId, token) {
   const max = Number(info.partySizeMax) || DEFAULTS.partySizeMax;
   const err = h("p", { class: "error", role: "alert" });
   const form = h("form", { class: "rsvp-form", novalidate: true },
-    h("fieldset", { class: "mode" }, h("legend", {}, "How will you join?"),
+    ev.zoomEnabled ? h("fieldset", { class: "mode" }, h("legend", {}, "How will you join?"),
       h("label", { class: "choice" }, h("input", { type: "radio", name: "mode", value: "in-person", checked: info.mode !== "zoom" }),
         h("span", {}, h("strong", {}, "In person"), h("small", {}, ` doors ${timeWithLocal(ev.startsAt)}`))),
-      ev.zoomEnabled ? h("label", { class: "choice" }, h("input", { type: "radio", name: "mode", value: "zoom", checked: info.mode === "zoom" }),
-        h("span", {}, h("strong", {}, "Zoom"), h("small", {}, ` starts ${timeWithLocal(ev.zoomStartsAt)}`))) : null),
+      h("label", { class: "choice" }, h("input", { type: "radio", name: "mode", value: "zoom", checked: info.mode === "zoom" }),
+        h("span", {}, h("strong", {}, "Zoom"), h("small", {}, ` starts ${timeWithLocal(ev.zoomStartsAt)}`))))
+      : h("input", { type: "hidden", name: "mode", value: info.mode === "zoom" ? "zoom" : "in-person" }),
     field("Party size", h("select", { name: "partySize" },
       Array.from({ length: Math.max(max, info.partySize) }, (_, i) => h("option", { value: i + 1, selected: i + 1 === info.partySize }, String(i + 1))))),
     err,
