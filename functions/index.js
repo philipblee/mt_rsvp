@@ -308,17 +308,22 @@ exports.sendInvites = onCall({ secrets: MAIL_SECRETS, timeoutSeconds: 540 }, asy
   ]);
   const unsub = new Set(unsubs.docs.map((d) => d.data().email));
   const going = new Set(rsvps.docs.map((d) => (d.data().email || "").toLowerCase()).filter(Boolean));
-  let alreadyInvited = 0, alreadyRsvpd = 0, remoteSkipped = 0;
+  const goingIds = new Set(rsvps.docs.map((d) => d.data().personId).filter(Boolean));
+  const byId = new Map(people.docs.map((d) => [d.id, d.data()]));
+  const textedFor = (q) => !!(q && q.texted && q.texted[eventId]);
+  let alreadyInvited = 0, alreadyRsvpd = 0, alreadyTexted = 0, remoteSkipped = 0;
   const todo = [];
   for (const d of people.docs) {
     const p = d.data();
+    const main = p.withId ? byId.get(p.withId) : null; // plus-one: their main person's RSVP/text covers them
     if (!p.email || !p.optIn || unsub.has(p.email)) continue;
     if (p.remoteOnly && !ev.zoomEnabled) { remoteSkipped++; continue; } // Zoom-only people, in-person-only program
-    if (going.has(p.email)) { alreadyRsvpd++; continue; }
+    if (going.has(p.email) || goingIds.has(d.id) || (p.withId && goingIds.has(p.withId))) { alreadyRsvpd++; continue; }
+    if (textedFor(p) || textedFor(main)) { alreadyTexted++; continue; }
     if ((p.invitedEvents || []).includes(eventId)) { alreadyInvited++; continue; }
     todo.push(d);
   }
-  if (mode !== "send") return { count: todo.length, alreadyInvited, alreadyRsvpd, remoteSkipped };
+  if (mode !== "send") return { count: todo.length, alreadyInvited, alreadyRsvpd, alreadyTexted, remoteSkipped };
 
   const LIMIT = 400; // Gmail allows ~500 a day
   let sent = 0; const failed = [];

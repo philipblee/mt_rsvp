@@ -745,7 +745,7 @@ function invitePanel(eventId, ev) {
       const r = (await call("preview")).data;
       count = r.count;
       status.textContent = `${r.count} ${r.count === 1 ? "person" : "people"} to invite (OK to email, not yet RSVP'd, not yet invited).`
-        + (r.alreadyRsvpd ? ` ${r.alreadyRsvpd} already RSVP'd.` : "") + (r.alreadyInvited ? ` ${r.alreadyInvited} already invited.` : "") + (r.remoteSkipped ? ` ${r.remoteSkipped} Zoom-only people skipped (no Zoom this time).` : "");
+        + (r.alreadyRsvpd ? ` ${r.alreadyRsvpd} already RSVP'd.` : "") + (r.alreadyTexted ? ` ${r.alreadyTexted} already texted.` : "") + (r.alreadyInvited ? ` ${r.alreadyInvited} already invited.` : "") + (r.remoteSkipped ? ` ${r.remoteSkipped} Zoom-only people skipped (no Zoom this time).` : "");
       sendBtn.disabled = !count;
       sendBtn.textContent = count ? `Send invites to ${count}` : "Send invites";
     } catch (e) { status.textContent = e.message; }
@@ -768,7 +768,7 @@ function invitePanel(eventId, ev) {
   });
   preview();
   return h("div", { class: "panel" }, h("h2", {}, "Invite people"),
-    h("p", { class: "small muted" }, `Emails everyone on the People list who's OK to email, with a personal "RSVP${ev.zoomEnabled ? " in person\" and \"RSVP on Zoom" : ""}" button${ev.zoomEnabled ? "s" : ""}.${ev.zoomEnabled ? "" : " No Zoom this time, so Zoom-only people are skipped."} Their details are filled in, so they just tap "Yes, I'm coming!". Each person is only invited once per program.`),
+    h("p", { class: "small muted" }, `Emails everyone on the People list who's OK to email, with a personal "RSVP${ev.zoomEnabled ? " in person\" and \"RSVP on Zoom" : ""}" button${ev.zoomEnabled ? "s" : ""}.${ev.zoomEnabled ? "" : " No Zoom this time, so Zoom-only people are skipped."} Their details are filled in, so they just tap "Yes, I'm coming!". Skips anyone already texted or already RSVP'd for this program, and each person is only emailed once.`),
     status, h("div", { class: "btn-row" }, test, sendBtn), msg);
 }
 
