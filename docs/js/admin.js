@@ -613,7 +613,27 @@ function rsvpPanel(eventId, ev) {
     addBtn.disabled = false;
   });
 
-  panel.append(counts, summary, h("div", { class: "inline" }, h("div", { class: "field" }, search), bulk), filters, list, addForm);
+  // Door list: every RSVP for this event, sorted by last name, as a CSV for printing.
+  const dlRsvps = h("button", { class: "btn small", type: "button" }, "Download RSVPs (CSV)");
+  dlRsvps.addEventListener("click", () => {
+    const q = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+    const sorted = [...rows].sort((x, y) => `${x.lastName || ""} ${x.firstName || ""}`.localeCompare(`${y.lastName || ""} ${y.firstName || ""}`, undefined, { sensitivity: "base" }));
+    const lines = sorted.map((r) => {
+      const ps = Number(r.partySize) || 1;
+      const names = compsFor(r).slice(0, ps - 1).map(personName);
+      const extra = ps - 1 - names.length;
+      const plus = [...names, ...(extra > 0 ? [`+${extra} guest${extra > 1 ? "s" : ""}`] : [])].join("; ");
+      return [r.lastName, r.firstName, ps, r.mode === "zoom" ? "Zoom" : "In person", sourceLabel(r.source), r.email, r.phone, r.note, r.attended ? "yes" : "", plus].map(q).join(",");
+    });
+    const csv = "\ufeff" + ["Last,First,Party size,Mode,Source,Email,Phone,Note,Attended,Plus-ones", ...lines].join("\r\n");
+    const when = toDate(ev.startsAt);
+    const day = when ? when.toLocaleDateString("en-CA", { timeZone: "America/New_York" }) : "";
+    const name = `rsvps ${day} ${ev.title || ""}`.trim().replace(/[^\w\- ]+/g, "").replace(/\s+/g, "-").toLowerCase();
+    const a = h("a", { href: URL.createObjectURL(new Blob([csv], { type: "text/csv" })), download: `${name || "rsvps"}.csv` });
+    document.body.append(a); a.click(); a.remove();
+  });
+
+  panel.append(counts, summary, h("div", { class: "inline" }, h("div", { class: "field" }, search), bulk, dlRsvps), filters, list, addForm);
   unsubRsvps = onSnapshot(query(collection(db, "rsvps"), where("eventId", "==", eventId)), (snap) => {
     rows = snap.docs.map((d) => ({ id: d.id, ...d.data(), source: srcOf(d.data()) }));
     render();
