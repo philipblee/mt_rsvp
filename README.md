@@ -3,7 +3,7 @@
 - **Public page:** https://philipblee.github.io/mt_rsvp/
 - **Admin:** https://philipblee.github.io/mt_rsvp/admin/
 
-The front end in `docs/` is plain HTML/CSS/JS served by GitHub Pages. Firebase (project `mt-rsvp-a5e2b`) stores events and RSVPs and runs the Cloud Functions in `functions/`, which handle the Zoom link, emails, reminders, unsubscribe and Meetup import.
+The front end in `docs/` is plain HTML/CSS/JS served by GitHub Pages. Firebase (project `mt-rsvp-a5e2b`) stores events and RSVPs and runs the Cloud Functions in `functions/`, which handle the Zoom link, emails, reminders, unsubscribe, Meetup import and the nightly backup.
 
 ```
 docs/                 GitHub Pages site
@@ -57,6 +57,39 @@ Run these from `C:\mt_rsvp`.
 3. RSVP to your own event with your email to check the confirmation email.
 4. Share https://philipblee.github.io/mt_rsvp/ (never the Zoom link).
 5. On the night, open the event in admin on your phone. Add building RSVPs and walk-ins and tap **Came?**. Afterward, open **Edit event details**, enter the final attendance and an optional recap, and tick **This already happened**.
+
+## Nightly backup
+
+The `backupFirestore` function runs every day at 3:00 AM ET and exports **all** Firestore collections to `gs://mt-rsvp-a5e2b-backups/<date>_<time>` (for example `2026-12-08_0300`). The bucket deletes exports older than 30 days (`backup/lifecycle.json`). Code: `functions/lib/backup.js`.
+
+**One-time setup** (needs the Google Cloud CLI: `winget install Google.CloudSDK`, then `gcloud auth login`):
+```
+cd C:\mt_rsvp
+gcloud config set project mt-rsvp-a5e2b
+$num = gcloud projects describe mt-rsvp-a5e2b --format="value(projectNumber)"
+$loc = gcloud firestore databases describe --database="(default)" --format="value(locationId)"
+$bloc = @{ nam5 = "us"; eur3 = "eu" }[$loc]; if (-not $bloc) { $bloc = $loc }
+gcloud storage buckets create gs://mt-rsvp-a5e2b-backups --location=$bloc --uniform-bucket-level-access
+gcloud storage buckets update gs://mt-rsvp-a5e2b-backups --lifecycle-file=backup/lifecycle.json
+gcloud projects add-iam-policy-binding mt-rsvp-a5e2b --member="serviceAccount:$num-compute@developer.gserviceaccount.com" --role="roles/datastore.importExportAdmin" --condition=None
+gcloud storage buckets add-iam-policy-binding gs://mt-rsvp-a5e2b-backups --member="serviceAccount:service-$num@gcp-sa-firestore.iam.gserviceaccount.com" --role="roles/storage.admin"
+firebase deploy --only functions:backupFirestore
+```
+
+**Run a backup now and check it:**
+```
+gcloud scheduler jobs run firebase-schedule-backupFirestore-us-central1 --location us-central1
+gcloud firestore operations list
+gcloud storage ls gs://mt-rsvp-a5e2b-backups/
+```
+
+**Restore** (pick a folder from `gcloud storage ls` above):
+```
+gcloud firestore import gs://mt-rsvp-a5e2b-backups/2026-12-08_0300/
+```
+Import writes every document in the backup back into Firestore. Documents with the same ID are overwritten with the backup version, documents deleted since the backup come back, and documents created since the backup are left alone. It takes a minute or two; `gcloud firestore operations list` shows progress.
+
+**Keep a copy on your PC:** `gcloud storage cp -r gs://mt-rsvp-a5e2b-backups/2026-12-08_0300 C:\mt_rsvp_backups\`
 
 ## Testing locally (no real data touched)
 

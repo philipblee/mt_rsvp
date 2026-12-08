@@ -386,3 +386,13 @@ exports.syncPerson = onDocumentWritten("rsvps/{rsvpId}", async (event) => {
   if (!snap.exists || !snap.data().token) update.token = newToken();
   await ref.set(update, { merge: true });
 });
+
+// Nightly backup of all Firestore collections to gs://mt-rsvp-a5e2b-backups (kept 30 days).
+// Run it now: gcloud scheduler jobs run firebase-schedule-backupFirestore-us-central1 --location us-central1
+const { exportFirestore } = require("./lib/backup");
+exports.backupFirestore = onSchedule({ schedule: "every day 03:00", timeZone: "America/New_York", retryCount: 1 }, async () => {
+  const projectId = process.env.GCLOUD_PROJECT || JSON.parse(process.env.FIREBASE_CONFIG || "{}").projectId;
+  const client = new admin.firestore.v1.FirestoreAdminClient();
+  const { operation, outputUriPrefix } = await exportFirestore(client, projectId);
+  logger.info("Firestore backup started", { outputUriPrefix, operation });
+});
