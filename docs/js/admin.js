@@ -12,6 +12,7 @@ import { httpsCallable } from "https://www.gstatic.com/firebasejs/10.14.1/fireba
 import { app, db, functions, USE_EMULATOR } from "./firebase.js";
 import { DEFAULTS, VERSION } from "./config.js";
 import { h, clear } from "./dom.js";
+import { renderMd } from "./md.js";
 import { etInputToDate, dateToEtInput, toDate, fmtShortDate } from "./time.js";
 
 const auth = getAuth(app);
@@ -159,6 +160,7 @@ async function showEvent(id, opts = {}) {
       const dup = eventsCache.find((x) => x.meetupEventId === d.meetupEventId && x.id !== eventId);
       f.title.value = d.title || f.title.value;
       f.description.value = d.description || f.description.value;
+      f.description.dispatchEvent(new Event("input"));
       if (d.startsAt) {
         f.startsAt.value = dateToEtInput(new Date(d.startsAt));
         f.zoomStartsAt.value = dateToEtInput(new Date(new Date(d.startsAt).getTime() + DEFAULTS.zoomOffsetMin * 60000));
@@ -336,7 +338,8 @@ async function showEvent(id, opts = {}) {
         lbl("Ends (ET, optional)", f.endsAt),
       ),
       lbl("Location", f.location),
-      lbl("Description (plain text)", f.description),
+      lbl("Description", f.description, "Formatting: **bold**, *italic*, - bullet, [link text](https://…). Blank line = new paragraph."),
+      mdPreview(f.description),
       lbl("Zoom link (private, never shown publicly)", f.zoomLink, "Leave blank to hide the Zoom option."),
       h("h3", {}, "Images"),
       h("p", { class: "small muted" }, "Only use photos you took and are comfortable making public."),
@@ -348,6 +351,7 @@ async function showEvent(id, opts = {}) {
       h("h3", {}, "After the program"),
       h("div", { class: "grid2" }, lbl("Final attendance", f.finalAttendance, "Shown as a badge on the past event"), lbl("Up to (range)", f.finalAttendanceHigh)),
       lbl("Recap", f.recap),
+      mdPreview(f.recap),
       saveMsg, saveBtn,
       isNew ? null : h("div", { class: "btn-row" }, delBtn),
     ),
@@ -1446,4 +1450,14 @@ function showSettings() {
       lbl("Largest party size on the RSVP form", s.partySizeMax),
       lbl("Reply-To email", s.replyTo, "Guests who reply to a confirmation reach this address."),
       msg, save)), viewers);
+}
+
+// Live preview of Markdown text under a textarea (hidden when empty).
+function mdPreview(ta) {
+  const box = h("div", { class: "md md-preview" });
+  const wrap = h("div", {}, h("div", { class: "small muted" }, "Preview"), box);
+  const draw = () => { clear(box).append(renderMd(ta.value)); wrap.hidden = !ta.value.trim(); };
+  ta.addEventListener("input", draw);
+  draw();
+  return wrap;
 }

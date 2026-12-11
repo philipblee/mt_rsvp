@@ -5,6 +5,7 @@ import { httpsCallable } from "https://www.gstatic.com/firebasejs/10.14.1/fireba
 import { db, functions } from "./firebase.js";
 import { DEFAULTS, VERSION } from "./config.js";
 import { h, clear } from "./dom.js";
+import { renderMd } from "./md.js";
 import { fmtDate, timeWithLocal, toDate, viewerTz } from "./time.js";
 import { calendarInfo, googleUrl, outlookUrl, downloadIcs } from "./calendar.js";
 
@@ -140,7 +141,7 @@ function eventCard(e, past) {
     if (b) head.append(b);
   }
 
-  if (past && e.recap) head.append(h("p", { class: "recap" }, e.recap));
+  if (past && e.recap) head.append(h("div", { class: "recap md" }, renderMd(e.recap)));
   if (e.description) head.append(collapsible(e.description, past));
 
   if (past && imgs.length) head.append(gallery(imgs, e.title));
@@ -153,7 +154,7 @@ function eventCard(e, past) {
 }
 
 function collapsible(text, startCollapsed) {
-  const p = h("p", { class: "description" + (startCollapsed ? " clamped" : "") }, text);
+  const p = h("div", { class: "description md" + (startCollapsed ? " clamped" : "") }, renderMd(text));
   if (!startCollapsed || text.length < 280) { p.classList.remove("clamped"); return p; }
   const btn = h("button", { class: "link-btn", type: "button" }, "Read more");
   btn.addEventListener("click", () => {

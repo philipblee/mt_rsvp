@@ -1,6 +1,7 @@
 // Builds and sends confirmation and reminder emails through Gmail (app password).
 const nodemailer = require("nodemailer");
 const crypto = require("crypto");
+const { mdToHtml, mdToText } = require("./md");
 const { calendarInfo, googleUrl, outlookUrl, icsText, eventTimes, DEFAULT_LOCATION } = require("./calendar");
 
 const ET = "America/New_York";
@@ -153,7 +154,9 @@ function buildInvite({ ev, person, settings, links, unsubscribeUrl }) {
   const location = ev.location || DEFAULT_LOCATION;
   const hi = person.firstName ? `Hi ${person.firstName},` : "Hi,";
   const desc = String(ev.description || "").trim();
-  const short = desc.length > 500 ? desc.slice(0, 500).replace(/\s+\S*$/, "") + "…" : desc;
+  // Cut long descriptions at a paragraph break when possible, so Markdown isn't split mid-way.
+  const para = desc.lastIndexOf("\n\n", 500);
+  const short = desc.length <= 500 ? desc : para > 150 ? desc.slice(0, para) + "\n\n…" : desc.slice(0, 500).replace(/\s+\S*$/, "") + "…";
   const cover = (ev.images || []).find((i) => i.isCover) || (ev.images || [])[0] || (ev.imageUrl ? { url: ev.imageUrl } : null);
   const lines = [
     ["When", `${fmtDate(t.doors)}`],
@@ -168,7 +171,7 @@ ${cover ? `<img src="${escHtml(cover.url)}" alt="" style="width:100%;max-width:5
 <p>${escHtml(hi)}</p>
 <p>You're invited to our next program: <strong>${escHtml(ev.title)}</strong>${ev.theme ? ` (${escHtml(ev.theme)})` : ""}.</p>
 <table style="border-collapse:collapse;margin:8px 0">${lines.map(([k, v]) => `<tr><td style="padding:4px 12px 4px 0;color:#6b6259;vertical-align:top">${escHtml(k)}</td><td style="padding:4px 0"><strong>${escHtml(v)}</strong></td></tr>`).join("")}</table>
-${short ? `<p style="white-space:pre-line">${escHtml(short)}</p>` : ""}
+${short ? `<div style="margin:12px 0">${mdToHtml(short)}</div>` : ""}
 <p style="margin:20px 0 4px"><strong>Coming? One tap to RSVP:</strong></p>
 <p>${button(links.inPerson, "RSVP in person")}${links.zoom ? button(links.zoom, "RSVP on Zoom", false) : ""}</p>
 <p style="font-size:14px;color:#6b6259">Your details are already filled in, so you just confirm. <a href="${escHtml(links.page)}" style="color:#6b6259">See the program page</a>.</p>
@@ -178,7 +181,7 @@ ${unsubscribeUrl ? `<a href="${escHtml(unsubscribeUrl)}" style="color:#6b6259">U
 </p></body></html>`;
   const text = [
     site, "", hi, "", `You're invited to our next program: ${ev.title}${ev.theme ? ` (${ev.theme})` : ""}.`, "",
-    ...lines.map(([k, v]) => `${k}: ${v}`), "", short, "",
+    ...lines.map(([k, v]) => `${k}: ${v}`), "", mdToText(short), "",
     `RSVP in person: ${links.inPerson}`,
     links.zoom ? `RSVP on Zoom: ${links.zoom}` : "",
     "", "These links are personal to you, so please share the program page instead:", links.page,
