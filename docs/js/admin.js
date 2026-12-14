@@ -811,6 +811,11 @@ async function emailKey(email) {
 // if the main record later moves to an email key). They come along on the main person's RSVP.
 const normName = (x) => String(x || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
 const personName = (p) => `${p.firstName || ""} ${p.lastName || ""}`.trim();
+// Nicknames: "Bill" and "William" are the same first name.
+const NICK = [["william","bill","billy","will","willy","liam"],["robert","bob","bobby","rob","robbie","bert"],["richard","rick","ricky","dick","rich","richie"],["james","jim","jimmy","jamie"],["john","johnny","jack","jon"],["joseph","joe","joey"],["michael","mike","mikey","mick"],["thomas","tom","tommy"],["charles","charlie","chuck","chas"],["edward","ed","eddie","ted","ned"],["anthony","tony"],["daniel","dan","danny"],["david","dave","davey"],["steven","stephen","steve"],["christopher","chris","kit"],["matthew","matt"],["nicholas","nick","nicky"],["andrew","andy","drew"],["kenneth","ken","kenny"],["ronald","ron","ronnie"],["donald","don","donnie"],["gerald","gerry","jerry"],["lawrence","larry"],["leonard","len","lenny","leo"],["peter","pete"],["philip","phillip","phil"],["samuel","sam","sammy"],["timothy","tim","timmy"],["benjamin","ben","benny"],["alexander","alex","al","sandy"],["albert","al","bert"],["frederick","fred","freddy"],["francis","frank","fran"],["patrick","pat"],["gregory","greg"],["jeffrey","geoffrey","jeff"],["raymond","ray"],["eugene","gene"],["vincent","vince","vinny"],["victor","vic"],["walter","walt","wally"],["harold","harry","hal"],["henry","hank","harry"],["elizabeth","liz","lizzie","beth","betty","betsy","eliza","libby"],["margaret","maggie","meg","peggy","marge","margie","peg"],["katherine","catherine","kathryn","kate","katie","kathy","cathy","kat"],["patricia","pat","patty","trish","tricia"],["jennifer","jen","jenny"],["susan","sue","susie","suzanne"],["deborah","debra","deb","debbie"],["barbara","barb","barbie"],["dorothy","dot","dottie"],["rebecca","becky","becca"],["christine","christina","chris","tina","chrissy"],["victoria","vicky","tori"],["theresa","teresa","terry","tess"],["judith","judy"],["carolyn","carol","carole","caroline"],["joanne","joan","jo","joann"],["nancy","nan"],["eleanor","ellie","nora","elly"],["helen","nell"],["virginia","ginny","ginger"],["josephine","jo","josie"],["abigail","abby"],["samantha","sam"],["alexandra","alex","sandra","sandy","lexi"],["cynthia","cindy"],["pamela","pam"],["sandra","sandy"],["dianne","diane","diana","di"],["jeanette","jeannette","jean"],["ann","anne","anna","annie"],["mary","marie","molly"],["lucille","lucy"],["frances","fran","frannie"]];
+const nickOf = new Map();
+NICK.forEach((g) => g.forEach((x) => nickOf.set(x, new Set([...(nickOf.get(x) || []), ...g]))));
+const sameFirstName = (a, b) => a === b || (nickOf.get(a) || new Set()).has(b);
 function mainOf(c, people) {
   if (!c.withId && !c.withName) return null;
   return people.find((x) => x.id === c.withId) || people.find((x) => c.withName && normName(personName(x)) === normName(c.withName)) || null;
@@ -860,7 +865,7 @@ async function showPeople() {
   let filter = "all";
   const search = h("input", { type: "search", placeholder: "Search name, email or phone" });
   const filters = h("div", { class: "filters" });
-  [["all", "Everyone"], ["email", "OK to email"], ["came", "Has attended"], ["never", "Not on record yet"], ["nocontact", "No phone or email"], ["plus", "Plus-ones"], ["remote", "Zoom only"]].forEach(([k, label]) => {
+  [["all", "Everyone"], ["email", "OK to email"], ["came", "Has attended"], ["never", "Not on record yet"], ["nocontact", "No phone or email"], ["plus", "Plus-ones"], ["remote", "Zoom only"], ["dups", "Possible duplicates"]].forEach(([k, label]) => {
     const c = h("button", { class: "chip" + (k === filter ? " on" : ""), type: "button" }, label);
     c.addEventListener("click", () => { filter = k; filters.querySelectorAll(".chip").forEach((x) => x.classList.toggle("on", x === c)); render(); });
     filters.append(c);
@@ -930,6 +935,7 @@ async function showPeople() {
       if (filter === "nocontact") return !p.email && !p.phone && !mainOf(p, people);
       if (filter === "plus") return !!mainOf(p, people);
       if (filter === "remote") return !!p.remoteOnly;
+      if (filter === "dups") return dups.has(p.id);
       if (filter === "email") return p.canEmail;
       if (filter === "came") return (p.attendedEvents || []).length > 0;
       if (filter === "never") return !(p.rsvpEvents || []).length && !(p.attendedEvents || []).length;
@@ -937,7 +943,9 @@ async function showPeople() {
     });
   }
 
+  let dups = new Set();
   function render() {
+    dups = dupIds();
     const vis = visible();
     list.hidden = grid; gridBox.hidden = !grid;
     if (grid) renderGrid(vis);
@@ -966,6 +974,8 @@ async function showPeople() {
       }
       const edit = h("button", { class: "btn small", type: "button" }, "Edit");
       edit.addEventListener("click", () => fillForm(p));
+      const mergeBtn = h("button", { class: "btn small" + (dups.has(p.id) ? " primary" : ""), type: "button", title: "Combine this record with another record for the same person" }, "Merge");
+      mergeBtn.addEventListener("click", () => openMerge(p));
       const del = h("button", { class: "btn small danger", type: "button", title: "Delete" }, "×");
       del.addEventListener("click", async () => {
         if (!confirm(`Remove ${p.firstName || p.email || p.phone} from People? (Their RSVPs stay.)`)) return;
@@ -979,7 +989,7 @@ async function showPeople() {
         h("div", { class: "who" }, h("div", { class: "name" }, `${p.firstName || ""} ${p.lastName || ""}`.trim() || p.email || p.phone),
           h("div", { class: "meta" }, meta), progs ? h("div", { class: "meta" }, progs) : null,
           p.notes ? h("div", { class: "meta" }, `Note: ${p.notes}`) : null),
-        h("div", { class: "row-actions" }, text, main && !p.email && !p.phone ? null : link, edit, del)));
+        h("div", { class: "row-actions" }, text, main && !p.email && !p.phone ? null : link, edit, mergeBtn, del)));
     });
   }
   search.addEventListener("input", render);
@@ -1087,6 +1097,195 @@ async function showPeople() {
     try { await navigator.clipboard.writeText(emails); copy.textContent = "Copied!"; } catch { copy.textContent = "Copy failed"; }
   });
 
+  // ---- Merge: one person, two records (e.g. you entered them by hand for past attendance, then they RSVP'd).
+  const phoneKey = (x) => String(x || "").replace(/\D/g, "").slice(-10);
+  function looksSame(a, b) {
+    if (a.id === b.id || a.withId === b.id || b.withId === a.id) return false;
+    if (a.email && b.email) return false; // two different emails: two people, or you'd have one record already
+    if (phoneKey(a.phone).length >= 7 && phoneKey(a.phone) === phoneKey(b.phone)) return true;
+    const la = normName(a.lastName), lb = normName(b.lastName);
+    const fa = normName(a.firstName).split(" ")[0] || "", fb = normName(b.firstName).split(" ")[0] || "";
+    if (!la || la !== lb || !fa || !fb) return false;
+    return sameFirstName(fa, fb) || (Math.min(fa.length, fb.length) >= 3 && (fa.startsWith(fb) || fb.startsWith(fa)));
+  }
+  function dupIds() {
+    const s = new Set();
+    for (let i = 0; i < people.length; i++) for (let j = i + 1; j < people.length; j++) {
+      if (looksSame(people[i], people[j])) { s.add(people[i].id); s.add(people[j].id); }
+    }
+    return s;
+  }
+  const label = (p) => personName(p) || p.email || p.phone || "(no name)";
+  const mergeBox = h("div", { class: "panel merge-panel", hidden: true });
+  const closeMerge = () => { clear(mergeBox); mergeBox.hidden = true; };
+
+  function openMerge(a) {
+    clear(mergeBox); mergeBox.hidden = false;
+    const q = h("input", { type: "search", placeholder: "Search for the other record by name, email or phone" });
+    const picks = h("ul", { class: "rsvp-list" });
+    const paint = () => {
+      const t = q.value.trim().toLowerCase();
+      const others = people.filter((x) => x.id !== a.id);
+      const hits = t ? others.filter((x) => `${personName(x)} ${x.email || ""} ${x.phone || ""} ${x.group || ""}`.toLowerCase().includes(t)).slice(0, 10)
+        : others.filter((x) => looksSame(a, x));
+      clear(picks);
+      if (!hits.length) picks.append(h("li", { class: "muted small" }, t ? "No matches." : "No likely matches. Search by name above."));
+      hits.forEach((b) => {
+        const pick = h("button", { class: "btn small primary", type: "button" }, "Compare");
+        pick.addEventListener("click", () => compare(a, b));
+        picks.append(h("li", { class: "rsvp-row" },
+          h("div", { class: "who" }, h("div", { class: "name" }, label(b)),
+            h("div", { class: "meta" }, [b.group, b.email, b.phone, `${(b.rsvpEvents || []).length} RSVPs, came ${(b.attendedEvents || []).length}`].filter(Boolean).join(" · "))),
+          h("div", { class: "row-actions" }, pick)));
+      });
+    };
+    q.addEventListener("input", paint);
+    const cancel = h("button", { class: "btn", type: "button" }, "Cancel");
+    cancel.addEventListener("click", closeMerge);
+    mergeBox.append(h("h3", {}, `Merge ${label(a)} with…`),
+      h("p", { class: "small muted" }, "Pick the other record for the same person. You'll see both side by side before anything changes."),
+      h("div", { class: "field" }, q), h("p", { class: "small" }, q.value ? "" : "Likely matches:"), picks, h("div", { class: "btn-row" }, cancel));
+    paint();
+    mergeBox.scrollIntoView({ behavior: "smooth" });
+  }
+
+  function compare(a, b) {
+    clear(mergeBox);
+    // The record with the email has to be the one kept: RSVPs find people by their email.
+    const forced = a.email && !b.email ? a : b.email && !a.email ? b : null;
+    const score = (x) => (x.rsvpEvents || []).length * 10 + (x.attendedEvents || []).length;
+    let keep = forced || (score(b) > score(a) ? b : a);
+    const choice = {}; // field -> "a" | "b"
+    const plusOf = (x) => { const m = mainOf(x, people); return m && m.id !== a.id && m.id !== b.id ? m : null; };
+    const fields = [
+      ["firstName", "First name", (x) => x.firstName || ""],
+      ["lastName", "Last name", (x) => x.lastName || ""],
+      ["phone", "Phone", (x) => x.phone || ""],
+      ["group", "Unit / group", (x) => x.group || ""],
+      ["optIn", "OK to email", (x) => (x.optIn ? "yes" : "no")],
+      ["remoteOnly", "Zoom only", (x) => (x.remoteOnly ? "yes" : "no")],
+      ["plusOf", "Plus-one of", (x) => (plusOf(x) ? personName(plusOf(x)) : "")],
+    ];
+    const notes = h("input", { value: [...new Set([a.notes, b.notes, a.email && b.email && a.email !== b.email ? "Other email: (see below)" : null].filter(Boolean))].join(" · ") });
+    const table = h("table", { class: "att-grid merge-grid" });
+    const summary = h("div", {});
+    const go = h("button", { class: "btn primary", type: "button" }, "Merge into one record");
+    const msg = h("p", { class: "small" });
+
+    function paint() {
+      const drop = keep === a ? b : a;
+      if (a.email && b.email && a.email !== b.email) notes.value = notes.value.replace(/Other email: [^·]*?(?= ·|$)/, `Other email: ${drop.email}`);
+      clear(table);
+      const radio = (name, val, on, txt) => {
+        const r = h("input", { type: "radio", name, checked: on });
+        r.addEventListener("change", () => { if (name === "mg-keep") keep = val === "a" ? a : b; else choice[name.slice(3)] = val; paint(); });
+        return h("label", { class: "check" }, r, h("span", {}, txt));
+      };
+      table.append(h("thead", {}, h("tr", {}, h("th", {}, ""), ...[a, b].map((x) => h("th", {}, x.addedBy === "rsvp" ? "From their RSVP" : x.addedBy === "admin" ? "Added by you" : "Record")))));
+      const tb = h("tbody", {});
+      tb.append(h("tr", {}, h("th", {}, "Keep record"),
+        ...[["a", a], ["b", b]].map(([k, x]) => h("td", {}, forced ? (forced === x ? "✓ kept (has the email)" : "merged in") : radio("mg-keep", k, keep === x, keep === x ? "kept" : "keep this one")))));
+      tb.append(h("tr", {}, h("th", {}, "Email"), h("td", {}, a.email || "—"), h("td", {}, b.email || "—")));
+      for (const [k, name, show] of fields) {
+        const va = show(a), vb = show(b);
+        if (va === vb || !va || !vb) {
+          tb.append(h("tr", {}, h("th", {}, name), h("td", { colspan: 2 }, va || vb || "—")));
+        } else {
+          const cur = choice[k] || (keep === a ? "a" : "b");
+          tb.append(h("tr", {}, h("th", {}, name), h("td", {}, radio(`mg-${k}`, "a", cur === "a", va)), h("td", {}, radio(`mg-${k}`, "b", cur === "b", vb))));
+        }
+      }
+      tb.append(h("tr", {}, h("th", {}, "Notes"), h("td", { colspan: 2 }, notes)));
+      table.append(tb);
+
+      const att = new Set([...(a.attendedEvents || []), ...(b.attendedEvents || [])]);
+      const progs = [...new Set([...att, ...(a.rsvpEvents || []), ...(b.rsvpEvents || [])])].filter((id) => titles[id])
+        .map((id) => (att.has(id) ? `✓ ${titles[id]}` : titles[id]));
+      const comps = [...new Set([...companionsOf(a, people), ...companionsOf(b, people)])].filter((c) => c.id !== a.id && c.id !== b.id);
+      clear(summary).append(...[
+        h("p", { class: "small" }, h("strong", {}, "Programs (combined): "), progs.length ? progs.join(", ") : "none yet"),
+        comps.length ? h("p", { class: "small" }, h("strong", {}, "Plus-ones (moved to the kept record): "), comps.map(personName).join(", ")) : null,
+        h("p", { class: "small muted" }, "Their RSVPs, plus-ones and texted/invited history move to the kept record, and both of their personal links keep working. The other record is then removed.")].filter(Boolean));
+    }
+
+    function valueOf(k) {
+      const x = (choice[k] || (keep === a ? "a" : "b")) === "a" ? a : b, y = x === a ? b : a;
+      if (k === "plusOf") return plusOf(x) || plusOf(y);
+      if (k === "optIn" || k === "remoteOnly") return x[k] != null ? !!x[k] : !!y[k];
+      return x[k] || y[k] || (k === "firstName" || k === "lastName" ? "" : null);
+    }
+
+    go.addEventListener("click", async () => {
+      const drop = keep === a ? b : a;
+      if (!confirm(`Merge "${label(drop)}" into "${label(keep)}"? This can't be undone (the nightly backup has the old records).`)) return;
+      go.disabled = true; msg.className = "small"; msg.textContent = "Merging…";
+      try {
+        const strip = ({ id, unsubscribed, canEmail, ...rest }) => rest;
+        const K = strip(keep), D = strip(drop);
+        const uni = (k) => [...new Set([...(K[k] || []), ...(D[k] || [])])];
+        const ms = (t) => (t && t.toMillis ? t.toMillis() : Infinity);
+        const main = valueOf("plusOf");
+        const out = {
+          ...D, ...K,
+          email: keep.email || null,
+          firstName: valueOf("firstName"), lastName: valueOf("lastName"), phone: valueOf("phone"), group: valueOf("group"),
+          optIn: valueOf("optIn"), remoteOnly: valueOf("remoteOnly"),
+          withId: main ? main.id : null, withName: main ? personName(main) : null,
+          notes: notes.value.trim() || null,
+          rsvpEvents: uni("rsvpEvents"), attendedEvents: uni("attendedEvents"), invitedEvents: uni("invitedEvents"),
+          texted: { ...(D.texted || {}), ...(K.texted || {}) },
+          token: K.token || D.token || null,
+          oldTokens: [...new Set([...(K.oldTokens || []), ...(D.oldTokens || []), K.token && D.token ? D.token : null].filter(Boolean))],
+          mergedFrom: [...new Set([...(K.mergedFrom || []), ...(D.mergedFrom || []), drop.id])],
+          updatedAt: serverTimestamp(),
+        };
+        const first = ms(K.createdAt) <= ms(D.createdAt) ? K.createdAt : D.createdAt;
+        if (first) out.createdAt = first;
+        if (!out.texted || !Object.keys(out.texted).length) delete out.texted;
+        Object.keys(out).forEach((k) => out[k] === undefined && delete out[k]);
+        // Everything that points at the record being removed.
+        const [byId, byComp, byEmail] = await Promise.all([
+          getDocs(query(collection(db, "rsvps"), where("personId", "==", drop.id))),
+          getDocs(query(collection(db, "rsvps"), where("companionsAttended", "array-contains", drop.id))),
+          drop.email && drop.email !== keep.email ? getDocs(query(collection(db, "rsvps"), where("email", "==", drop.email))) : Promise.resolve({ docs: [] }),
+        ]);
+        const b2 = writeBatch(db);
+        b2.set(doc(db, "people", keep.id), out);
+        const repoint = new Map();
+        [...byId.docs, ...byEmail.docs].forEach((d) => repoint.set(d.id, { ref: d.ref, data: { personId: keep.id } }));
+        byComp.docs.forEach((d) => {
+          const ca = [...new Set((d.data().companionsAttended || []).map((x) => (x === drop.id ? keep.id : x)))];
+          repoint.set(d.id, { ref: d.ref, data: { ...(repoint.get(d.id) || {}).data, companionsAttended: ca } });
+        });
+        repoint.forEach(({ ref, data }) => b2.update(ref, data));
+        const moved = people.filter((x) => x.withId === drop.id && x.id !== keep.id);
+        moved.forEach((c) => b2.update(doc(db, "people", c.id), { withId: keep.id, withName: personName(out), updatedAt: serverTimestamp() }));
+        b2.delete(doc(db, "people", drop.id));
+        await b2.commit();
+        // Update the list in place.
+        const merged = { ...out, id: keep.id, updatedAt: new Date(), unsubscribed: !!out.email && unsub.has(out.email) };
+        merged.canEmail = !!merged.email && !!merged.optIn && !merged.unsubscribed;
+        moved.forEach((c) => { c.withId = keep.id; c.withName = personName(out); });
+        people = [...people.filter((x) => x.id !== keep.id && x.id !== drop.id), merged]
+          .sort((x, y) => `${x.lastName || ""} ${x.firstName || ""}`.localeCompare(`${y.lastName || ""} ${y.firstName || ""}`));
+        clear(mergeBox).append(h("p", { class: "small ok-note" }, `Merged. ${label(merged)} now has ${merged.rsvpEvents.length} RSVP${merged.rsvpEvents.length === 1 ? "" : "s"} and came to ${merged.attendedEvents.length} program${merged.attendedEvents.length === 1 ? "" : "s"}.`
+          + (repoint.size ? ` ${repoint.size} RSVP${repoint.size > 1 ? "s" : ""} re-pointed.` : "") + (moved.length ? ` ${moved.length} plus-one${moved.length > 1 ? "s" : ""} moved.` : "")));
+        setTimeout(closeMerge, 6000);
+        render(); fillNames();
+      } catch (err) { go.disabled = false; msg.className = "small error"; msg.textContent = err.message; }
+    });
+
+    const back = h("button", { class: "btn", type: "button" }, "Back");
+    back.addEventListener("click", () => openMerge(a));
+    const cancel = h("button", { class: "btn", type: "button" }, "Cancel");
+    cancel.addEventListener("click", closeMerge);
+    paint();
+    mergeBox.append(h("h3", {}, "Merge these two records"),
+      h("p", { class: "small muted" }, "Where they differ, tick the one to keep. Attendance, RSVPs and plus-ones from both are combined."),
+      h("div", { class: "grid-wrap" }, table), summary, msg, h("div", { class: "btn-row" }, back, cancel, go));
+    mergeBox.scrollIntoView({ behavior: "smooth" });
+  }
+
   const importPanel = buildImport();
   const couplesPanel = buildCouples();
 
@@ -1096,7 +1295,7 @@ async function showPeople() {
       h("p", { class: "small muted" }, "Filled in automatically from RSVPs, plus anyone you add or import. \"Text\" opens Messages on your phone with an invite and their personal link (it fills in their details). \"Copy link\" copies just the link. To email everyone about a program, use Invite people on the event."),
       h("div", { class: "btn-row" }, gridBtn, dl, copy),
       h("div", { class: "field" }, search), filters, list, gridBox),
-    form, importPanel, couplesPanel);
+    mergeBox, form, importPanel, couplesPanel);
   render(); fillNames();
 
   // ---- Couples: suggest pairs to link, so one gets the invite and the other comes as their plus-one.
@@ -1273,10 +1472,7 @@ async function showPeople() {
       }).filter((c) => c.key && (c.phone || c.email));
       const byFull = new Map(); const byFirst = new Map();
       cards.forEach((c) => { byFull.set(c.key, [...(byFull.get(c.key) || []), c]); byFirst.set(c.first, [...(byFirst.get(c.first) || []), c]); });
-      const NICK = [["william","bill","billy","will","willy","liam"],["robert","bob","bobby","rob","robbie","bert"],["richard","rick","ricky","dick","rich","richie"],["james","jim","jimmy","jamie"],["john","johnny","jack","jon"],["joseph","joe","joey"],["michael","mike","mikey","mick"],["thomas","tom","tommy"],["charles","charlie","chuck","chas"],["edward","ed","eddie","ted","ned"],["anthony","tony"],["daniel","dan","danny"],["david","dave","davey"],["steven","stephen","steve"],["christopher","chris","kit"],["matthew","matt"],["nicholas","nick","nicky"],["andrew","andy","drew"],["kenneth","ken","kenny"],["ronald","ron","ronnie"],["donald","don","donnie"],["gerald","gerry","jerry"],["lawrence","larry"],["leonard","len","lenny","leo"],["peter","pete"],["philip","phillip","phil"],["samuel","sam","sammy"],["timothy","tim","timmy"],["benjamin","ben","benny"],["alexander","alex","al","sandy"],["albert","al","bert"],["frederick","fred","freddy"],["francis","frank","fran"],["patrick","pat"],["gregory","greg"],["jeffrey","geoffrey","jeff"],["raymond","ray"],["eugene","gene"],["vincent","vince","vinny"],["victor","vic"],["walter","walt","wally"],["harold","harry","hal"],["henry","hank","harry"],["elizabeth","liz","lizzie","beth","betty","betsy","eliza","libby"],["margaret","maggie","meg","peggy","marge","margie","peg"],["katherine","catherine","kathryn","kate","katie","kathy","cathy","kat"],["patricia","pat","patty","trish","tricia"],["jennifer","jen","jenny"],["susan","sue","susie","suzanne"],["deborah","debra","deb","debbie"],["barbara","barb","barbie"],["dorothy","dot","dottie"],["rebecca","becky","becca"],["christine","christina","chris","tina","chrissy"],["victoria","vicky","tori"],["theresa","teresa","terry","tess"],["judith","judy"],["carolyn","carol","carole","caroline"],["joanne","joan","jo","joann"],["nancy","nan"],["eleanor","ellie","nora","elly"],["helen","nell"],["virginia","ginny","ginger"],["josephine","jo","josie"],["abigail","abby"],["samantha","sam"],["alexandra","alex","sandra","sandy","lexi"],["cynthia","cindy"],["pamela","pam"],["sandra","sandy"],["dianne","diane","diana","di"],["jeanette","jeannette","jean"],["ann","anne","anna","annie"],["mary","marie","molly"],["lucille","lucy"],["frances","fran","frannie"]];
-      const nickOf = new Map();
-      NICK.forEach((g) => g.forEach((x) => nickOf.set(x, new Set([...(nickOf.get(x) || []), ...g]))));
-      const sameFirst = (a, b) => a === b || (nickOf.get(a) || new Set()).has(b);
+      const sameFirst = sameFirstName;
       const dist = (a, b) => { // edit distance, for small spelling slips like Mathieson / Matheson
         const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
         for (let j = 1; j <= b.length; j++) d[0][j] = j;

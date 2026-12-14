@@ -85,3 +85,6 @@ table.mail td, table.mail th { text-align: left; padding: 6px 4px; border-bottom
   .rsvp-row .meta { white-space: normal; }
 }
 .party-select { min-height: 34px; padding: 2px 6px; font-size: .85rem; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: inherit; }
+.merge-panel { border: 2px solid var(--accent); }
+.merge-grid td, .merge-grid th { text-align: left; }
+.merge-grid td input:not([type]) { width: 100%; }

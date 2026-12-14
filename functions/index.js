@@ -203,7 +203,9 @@ exports.importMeetupEvent = onCall({ timeoutSeconds: 30 }, async (req) => {
 exports.getGuest = onCall(async (req) => {
   const token = req.data && req.data.token;
   if (typeof token !== "string" || token.length < 16 || token.length > 64) throw new HttpsError("invalid-argument", "Bad link");
-  const q = await db.collection("people").where("token", "==", token).limit(1).get();
+  let q = await db.collection("people").where("token", "==", token).limit(1).get();
+  // After two People records are merged, the removed record's link still works.
+  if (q.empty) q = await db.collection("people").where("oldTokens", "array-contains", token).limit(1).get();
   if (q.empty) throw new HttpsError("not-found", "This invite link isn't valid any more.");
   const p = q.docs[0].data();
   return { firstName: p.firstName || "", lastName: p.lastName || "", email: p.email, phone: p.phone || "" };
@@ -348,8 +350,13 @@ exports.syncPerson = onDocumentWritten("rsvps/{rsvpId}", async (event) => {
   const after = event.data.after.exists ? event.data.after.data() : null;
   const r = after || before;
   if (!r || !r.email) return;
-  const ref = db.doc(`people/${emailKey(r.email)}`);
+  let ref = db.doc(`people/${emailKey(r.email)}`);
   const update = { email: r.email.trim().toLowerCase(), updatedAt: FieldValue.serverTimestamp() };
+  // RSVP linked to a person who has a different email (two records merged in admin): keep it on that person.
+  if (typeof r.personId === "string" && r.personId && r.personId !== ref.id) {
+    const pr = await db.doc(`people/${r.personId}`).get();
+    if (pr.exists && pr.data().email) { ref = pr.ref; delete update.email; }
+  }
   // Someone you added by phone only RSVP'd from their personal link: move that record to their email.
   if (!before && after && typeof r.guestToken === "string" && r.guestToken) {
     const q = await db.collection("people").where("token", "==", r.guestToken).limit(1).get();
