@@ -637,7 +637,55 @@ function rsvpPanel(eventId, ev) {
     document.body.append(a); a.click(); a.remove();
   });
 
-  panel.append(counts, summary, h("div", { class: "inline" }, h("div", { class: "field" }, search), bulk, dlRsvps), filters, list, addForm);
+  // Printable door list for this one show: big type, a box to tick, RSVP'd party size, a blank for how many came, walk-in lines.
+  const printList = h("button", { class: "btn small primary", type: "button" }, "Print door list");
+  printList.addEventListener("click", () => {
+    const esc = (v) => String(v ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+    const inPerson = rows.filter((r) => r.mode !== "zoom")
+      .sort((x, y) => `${x.lastName || ""} ${x.firstName || ""}`.localeCompare(`${y.lastName || ""} ${y.firstName || ""}`, undefined, { sensitivity: "base" }));
+    const total = inPerson.reduce((n, r) => n + (Number(r.partySize) || 1), 0);
+    const when = toDate(ev.startsAt);
+    const whenTxt = when ? when.toLocaleString("en-US", { timeZone: "America/New_York", weekday: "long", month: "long", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" }) : "";
+    const line = (r) => {
+      const ps = Number(r.partySize) || 1;
+      const names = compsFor(r).slice(0, ps - 1).map(personName);
+      const extra = ps - 1 - names.length;
+      const plus = [...names, ...(extra > 0 ? [`+${extra} guest${extra > 1 ? "s" : ""}`] : [])].join(", ");
+      const info = [plus && `with ${plus}`, r.note].filter(Boolean).map(esc).join("<br>");
+      return `<tr><td class="box"></td><td class="name">${esc([r.lastName, r.firstName].filter(Boolean).join(", "))}</td><td class="num">${ps}</td><td class="came"></td><td class="info">${info}</td></tr>`;
+    };
+    const blank = `<tr class="blank"><td class="box"></td><td></td><td class="num"></td><td class="came"></td><td></td></tr>`;
+    const head = (last) => `<thead><tr><th></th><th>Name</th><th>RSVP'd</th><th>Came</th><th>${last}</th></tr></thead>`;
+    const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Door list - ${esc(ev.title || "")}</title><style>
+      body { font-family: Arial, Helvetica, sans-serif; margin: 0.4in; color: #000; }
+      h1 { font-size: 24pt; margin: 0 0 4px; } .sub { font-size: 14pt; margin: 0 0 14px; }
+      table { width: 100%; border-collapse: collapse; font-size: 16pt; }
+      th { text-align: left; font-size: 12pt; border-bottom: 2px solid #000; padding: 4px 6px; }
+      td { border-bottom: 1px solid #999; padding: 9px 6px; vertical-align: top; }
+      tr { page-break-inside: avoid; } thead { display: table-header-group; }
+      td.box { width: 26px; border: 2px solid #000; }
+      .num { width: 70px; text-align: center; } .came { width: 80px; border-left: 1px solid #ccc; }
+      .name { font-weight: bold; } .info { font-size: 12pt; }
+      tr.blank td { height: 34px; } h2 { font-size: 16pt; margin: 22px 0 6px; }
+      .tip { font-size: 11pt; color: #444; margin-top: 10px; }
+      .bar { margin-bottom: 14px; } .bar button { font-size: 16px; padding: 8px 16px; }
+      @media print { .bar { display: none; } }
+    </style></head><body>
+      <div class="bar"><button onclick="print()">Print</button></div>
+      <h1>${esc(ev.title || "Door list")}</h1>
+      <p class="sub">${esc(whenTxt)} &middot; ${inPerson.length} RSVPs, ${total} people expected</p>
+      <table>${head("Plus-ones / notes")}<tbody>${inPerson.map(line).join("") || `<tr><td colspan="5">No in-person RSVPs yet.</td></tr>`}</tbody></table>
+      <h2>Walk-ins</h2>
+      <table>${head("Notes")}<tbody>${Array(12).fill(blank).join("")}</tbody></table>
+      <p class="tip">Tick the box when someone arrives. If a different number came than RSVP'd, write it under "Came".</p>
+    </body></html>`;
+    const w = window.open("", "_blank");
+    if (!w) return alertLike("Your browser blocked the print window. Allow pop-ups for this site and try again.");
+    w.document.write(html); w.document.close(); w.focus();
+    setTimeout(() => w.print(), 300);
+  });
+
+  panel.append(counts, summary, h("div", { class: "inline" }, h("div", { class: "field" }, search), bulk, printList, dlRsvps), filters, list, addForm);
   unsubRsvps = onSnapshot(query(collection(db, "rsvps"), where("eventId", "==", eventId)), (snap) => {
     rows = snap.docs.map((d) => ({ id: d.id, ...d.data(), source: srcOf(d.data()) }));
     render();
