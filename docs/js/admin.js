@@ -659,12 +659,13 @@ function rsvpPanel(eventId, ev) {
     const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Door list - ${esc(ev.title || "")}</title><style>
       body { font-family: Arial, Helvetica, sans-serif; margin: 0.4in; color: #000; }
       h1 { font-size: 24pt; margin: 0 0 4px; } .sub { font-size: 14pt; margin: 0 0 14px; }
-      table { width: 100%; border-collapse: collapse; font-size: 16pt; }
-      th { text-align: left; font-size: 12pt; border-bottom: 2px solid #000; padding: 4px 6px; }
-      td { border-bottom: 1px solid #999; padding: 9px 6px; vertical-align: top; }
+      table { width: 100%; border-collapse: collapse; font-size: 16pt; border: 2px solid #000; }
+      th { text-align: left; font-size: 12pt; border: 1px solid #000; border-bottom: 2px solid #000; padding: 4px 6px; background: #eee; }
+      td { border: 1px solid #666; padding: 9px 6px; vertical-align: top; }
       tr { page-break-inside: avoid; } thead { display: table-header-group; }
       td.box { width: 26px; border: 2px solid #000; }
-      .num { width: 70px; text-align: center; } .came { width: 80px; border-left: 1px solid #ccc; }
+      .num { width: 70px; text-align: center; } .came { width: 80px; }
+      * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
       .name { font-weight: bold; } .info { font-size: 12pt; }
       tr.blank td { height: 34px; } h2 { font-size: 16pt; margin: 22px 0 6px; }
       .tip { font-size: 11pt; color: #444; margin-top: 10px; }
