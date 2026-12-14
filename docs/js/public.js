@@ -4,7 +4,7 @@ import {
 import { httpsCallable } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-functions.js";
 import { db, functions } from "./firebase.js";
 import { DEFAULTS, VERSION } from "./config.js";
-import { h, clear } from "./dom.js";
+import { h, clear, fmtPhone } from "./dom.js";
 import { renderMd } from "./md.js";
 import { fmtDate, timeWithLocal, toDate, viewerTz } from "./time.js";
 import { calendarInfo, googleUrl, outlookUrl, downloadIcs } from "./calendar.js";
@@ -268,7 +268,7 @@ function rsvpForm(e, wrap) {
       partySize: parseInt(f.get("partySize"), 10),
       mode: f.get("mode") === "zoom" ? "zoom" : "in-person",
       email: String(f.get("email") || "").trim().toLowerCase(),
-      phone: String(f.get("phone") || "").trim() || null,
+      phone: fmtPhone(String(f.get("phone") || "").trim()) || null,
       optIn: f.get("optIn") === "on",
       timeZone: viewerTz(),
       source: "web",

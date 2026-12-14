@@ -208,7 +208,7 @@ exports.getGuest = onCall(async (req) => {
   if (q.empty) q = await db.collection("people").where("oldTokens", "array-contains", token).limit(1).get();
   if (q.empty) throw new HttpsError("not-found", "This invite link isn't valid any more.");
   const p = q.docs[0].data();
-  return { firstName: p.firstName || "", lastName: p.lastName || "", email: p.email, phone: p.phone || "" };
+  return { firstName: p.firstName || "", lastName: p.lastName || "", email: p.email, phone: p.phone ? fmtPhone(p.phone) : "" };
 });
 
 // ---------- Guest changes or cancels their own RSVP (link in every email) ----------
@@ -344,6 +344,14 @@ exports.sendInvites = onCall({ secrets: MAIL_SECRETS, timeoutSeconds: 540 }, asy
   return { sent, failed, remaining: Math.max(0, todo.length - LIMIT) };
 });
 
+// US phone numbers as 555-123-4567 (same as docs/js/dom.js). Anything else is left as typed.
+function fmtPhone(x) {
+  const s = String(x).trim(), d = s.replace(/\D/g, "");
+  const ten = d.length === 11 && d[0] === "1" ? d.slice(1) : d;
+  if (s.startsWith("+") && !s.startsWith("+1")) return s;
+  return ten.length === 10 ? `${ten.slice(0, 3)}-${ten.slice(3, 6)}-${ten.slice(6)}` : s;
+}
+
 // ---------- People list: one record per email, kept in sync with RSVPs ----------
 exports.syncPerson = onDocumentWritten("rsvps/{rsvpId}", async (event) => {
   const before = event.data.before.exists ? event.data.before.data() : null;
@@ -382,7 +390,7 @@ exports.syncPerson = onDocumentWritten("rsvps/{rsvpId}", async (event) => {
     // New RSVP: latest name/phone wins; web RSVPs record the opt-in choice.
     if (r.firstName) update.firstName = r.firstName;
     if (r.lastName) update.lastName = r.lastName;
-    if (r.phone) update.phone = r.phone;
+    if (r.phone) update.phone = fmtPhone(r.phone);
     if (r.source === "web" && typeof r.optIn === "boolean") update.optIn = r.optIn;
     update.rsvpEvents = FieldValue.arrayUnion(r.eventId);
     update.lastRsvpAt = FieldValue.serverTimestamp();

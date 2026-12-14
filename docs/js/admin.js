@@ -11,7 +11,7 @@ import {
 import { httpsCallable } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-functions.js";
 import { app, db, functions, USE_EMULATOR } from "./firebase.js";
 import { DEFAULTS, VERSION } from "./config.js";
-import { h, clear } from "./dom.js";
+import { h, clear, fmtPhone } from "./dom.js";
 import { renderMd } from "./md.js";
 import { etInputToDate, dateToEtInput, toDate, fmtShortDate } from "./time.js";
 
@@ -524,7 +524,7 @@ function rsvpPanel(eventId, ev) {
       const del = h("button", { class: "btn small danger", type: "button", title: "Delete" }, "×");
       del.addEventListener("click", () => { if (confirm(`Remove ${r.firstName} ${r.lastName}?`)) deleteDoc(doc(db, "rsvps", r.id)); });
       actions.append(del);
-      const meta = [r.mode === "zoom" ? "Zoom" : "In person", sourceLabel(r.source), r.email, r.phone, r.note].filter(Boolean).join(" · ");
+      const meta = [r.mode === "zoom" ? "Zoom" : "In person", sourceLabel(r.source), r.email, fmtPhone(r.phone), r.note].filter(Boolean).join(" · ");
       list.append(h("li", { class: "rsvp-row" },
         tog,
         h("div", { class: "who" }, h("div", { class: "name" }, `${r.firstName} ${r.lastName}`, r.partySize > 1 ? ` (+${r.partySize - 1})` : ""), h("div", { class: "meta" }, meta), plus),
@@ -571,7 +571,7 @@ function rsvpPanel(eventId, ev) {
     if (!p) return;
     picked = p;
     a.firstName.value = p.firstName || ""; a.lastName.value = p.lastName || "";
-    a.email.value = p.email || ""; a.phone.value = p.phone || "";
+    a.email.value = p.email || ""; a.phone.value = fmtPhone(p.phone) || "";
     a.partySize.value = String(Math.min(10, 1 + companionsOf(p, people).length));
     if (p.remoteOnly && [...a.mode.options].some((o) => o.value === "zoom")) a.mode.value = "zoom";
     addMsg.className = "small muted"; addMsg.textContent = `${personName(p)} filled in. Check the source and party size, then Add RSVP.`;
@@ -599,7 +599,7 @@ function rsvpPanel(eventId, ev) {
         ...(who ? { personId: who.id } : {}),
         eventId, firstName: a.firstName.value.trim(), lastName: a.lastName.value.trim(),
         partySize: parseInt(a.partySize.value, 10) || 1,
-        mode: a.mode.value, source: a.source.value, email: email || null, phone: a.phone.value.trim() || null,
+        mode: a.mode.value, source: a.source.value, email: email || null, phone: fmtPhone(a.phone.value.trim()) || null,
         note: a.note.value.trim() || null, optIn: false,
         attended: a.source.value === "walk-in", createdAt: serverTimestamp(), createdBy: user.uid,
       });
@@ -627,7 +627,7 @@ function rsvpPanel(eventId, ev) {
       const names = compsFor(r).slice(0, ps - 1).map(personName);
       const extra = ps - 1 - names.length;
       const plus = [...names, ...(extra > 0 ? [`+${extra} guest${extra > 1 ? "s" : ""}`] : [])].join("; ");
-      return [r.lastName, r.firstName, ps, r.mode === "zoom" ? "Zoom" : "In person", sourceLabel(r.source), r.email, r.phone, r.note, r.attended ? "yes" : "", plus].map(q).join(",");
+      return [r.lastName, r.firstName, ps, r.mode === "zoom" ? "Zoom" : "In person", sourceLabel(r.source), r.email, fmtPhone(r.phone), r.note, r.attended ? "yes" : "", plus].map(q).join(",");
     });
     const csv = "\ufeff" + ["Last,First,Party size,Mode,Source,Email,Phone,Note,Attended,Plus-ones", ...lines].join("\r\n");
     const when = toDate(ev.startsAt);
@@ -957,7 +957,7 @@ async function showPeople() {
       const main = mainOf(p, people);
       const comps = main ? [] : companionsOf(p, people);
       const status = [main ? `plus-one of ${personName(main)}` : null, main && !p.email && !p.phone ? null : !p.email && !p.phone ? "no phone or email yet" : !p.email ? "no email yet" : p.unsubscribed ? "unsubscribed" : p.optIn ? "OK to email" : "not opted in"].filter(Boolean).join(" · ");
-      const meta = [p.group, p.remoteOnly ? "Zoom only" : null, p.email, p.phone, status, comps.length ? `brings ${comps.map(personName).join(", ")}` : null,
+      const meta = [p.group, p.remoteOnly ? "Zoom only" : null, p.email, fmtPhone(p.phone), status, comps.length ? `brings ${comps.map(personName).join(", ")}` : null,
         rs ? `${rs} RSVP${rs > 1 ? "s" : ""}, came ${came}` : came ? `came ${came}` : main ? null : "not on record yet"].filter(Boolean).join(" · ");
       const link = h("button", { class: "btn small", type: "button", title: "Personal link that fills in their details. Paste it into a text or email." }, "Copy link");
       link.addEventListener("click", async () => {
@@ -1019,7 +1019,7 @@ async function showPeople() {
     formTitle.textContent = `Edit ${p.firstName || p.email || p.phone}`;
     f.firstName.value = p.firstName || ""; f.lastName.value = p.lastName || ""; f.email.value = p.email || "";
     updSave();
-    f.phone.value = p.phone || ""; f.notes.value = p.notes || ""; f.group.value = p.group || ""; f.optIn.checked = !!p.optIn; f.remoteOnly.checked = !!p.remoteOnly;
+    f.phone.value = fmtPhone(p.phone) || ""; f.notes.value = p.notes || ""; f.group.value = p.group || ""; f.optIn.checked = !!p.optIn; f.remoteOnly.checked = !!p.remoteOnly;
     const m = mainOf(p, people); f.withName.value = m ? personName(m) : p.withName || "";
     pastBoxes.forEach((x) => { x.cb.checked = (p.attendedEvents || []).includes(x.id); });
     form.scrollIntoView({ behavior: "smooth" });
@@ -1039,7 +1039,7 @@ async function showPeople() {
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const email = f.email.value.trim().toLowerCase();
-    const phone = f.phone.value.trim();
+    const phone = fmtPhone(f.phone.value.trim());
     if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { msg.className = "small error"; msg.textContent = "That email doesn't look right."; return; }
     const withText = f.withName.value.trim();
     const mainP = withText ? people.find((x) => x.id !== editingId && normName(personName(x)) === normName(withText)) : null;
@@ -1085,7 +1085,7 @@ async function showPeople() {
   const dl = h("button", { class: "btn primary", type: "button" }, "Download CSV (shown)");
   dl.addEventListener("click", () => {
     const q = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
-    const rows = visible().map((p) => [p.firstName, p.lastName, p.group, (mainOf(p, people) ? personName(mainOf(p, people)) : ""), p.remoteOnly ? "yes" : "", p.email, p.phone, p.canEmail ? "yes" : "no",
+    const rows = visible().map((p) => [p.firstName, p.lastName, p.group, (mainOf(p, people) ? personName(mainOf(p, people)) : ""), p.remoteOnly ? "yes" : "", p.email, fmtPhone(p.phone), p.canEmail ? "yes" : "no",
       (p.rsvpEvents || []).length, (p.attendedEvents || []).length, [...new Set(p.rsvpEvents || [])].map((id) => titles[id] || id).join("; "), p.notes].map(q).join(","));
     const csv = ["First,Last,Unit/group,Plus-one of,Zoom only,Email,Phone,OK to email,RSVPs,Attended,Programs,Notes", ...rows].join("\r\n");
     const a = h("a", { href: URL.createObjectURL(new Blob([csv], { type: "text/csv" })), download: "people.csv" });
@@ -1115,7 +1115,7 @@ async function showPeople() {
     }
     return s;
   }
-  const label = (p) => personName(p) || p.email || p.phone || "(no name)";
+  const label = (p) => personName(p) || p.email || fmtPhone(p.phone) || "(no name)";
   const mergeBox = h("div", { class: "panel merge-panel", hidden: true });
   const closeMerge = () => { clear(mergeBox); mergeBox.hidden = true; };
 
@@ -1135,7 +1135,7 @@ async function showPeople() {
         pick.addEventListener("click", () => compare(a, b));
         picks.append(h("li", { class: "rsvp-row" },
           h("div", { class: "who" }, h("div", { class: "name" }, label(b)),
-            h("div", { class: "meta" }, [b.group, b.email, b.phone, `${(b.rsvpEvents || []).length} RSVPs, came ${(b.attendedEvents || []).length}`].filter(Boolean).join(" · "))),
+            h("div", { class: "meta" }, [b.group, b.email, fmtPhone(b.phone), `${(b.rsvpEvents || []).length} RSVPs, came ${(b.attendedEvents || []).length}`].filter(Boolean).join(" · "))),
           h("div", { class: "row-actions" }, pick)));
       });
     };
@@ -1160,7 +1160,7 @@ async function showPeople() {
     const fields = [
       ["firstName", "First name", (x) => x.firstName || ""],
       ["lastName", "Last name", (x) => x.lastName || ""],
-      ["phone", "Phone", (x) => x.phone || ""],
+      ["phone", "Phone", (x) => fmtPhone(x.phone) || ""],
       ["group", "Unit / group", (x) => x.group || ""],
       ["optIn", "OK to email", (x) => (x.optIn ? "yes" : "no")],
       ["remoteOnly", "Zoom only", (x) => (x.remoteOnly ? "yes" : "no")],
@@ -1228,7 +1228,7 @@ async function showPeople() {
         const out = {
           ...D, ...K,
           email: keep.email || null,
-          firstName: valueOf("firstName"), lastName: valueOf("lastName"), phone: valueOf("phone"), group: valueOf("group"),
+          firstName: valueOf("firstName"), lastName: valueOf("lastName"), phone: fmtPhone(valueOf("phone")), group: valueOf("group"),
           optIn: valueOf("optIn"), remoteOnly: valueOf("remoteOnly"),
           withId: main ? main.id : null, withName: main ? personName(main) : null,
           notes: notes.value.trim() || null,
@@ -1461,7 +1461,7 @@ async function showPeople() {
         const nick = val(/^NICKNAME[;:]/i)[0] || "";
         const tels = lines.filter((l) => /^(item\d+\.)?TEL[;:]/i.test(l));
         const cell = tels.find((l) => /CELL|IPHONE|MOBILE/i.test(l)) || tels[0];
-        const phone = cell ? cell.slice(cell.indexOf(":") + 1).replace(/^tel:/i, "").trim() : "";
+        const phone = cell ? fmtPhone(cell.slice(cell.indexOf(":") + 1).replace(/^tel:/i, "").trim()) : "";
         const email = (val(/^(item\d+\.)?EMAIL[;:]/i)[0] || "").toLowerCase();
         fn = fn.replace(/\\,/g, ",");
         // Every word in the contact's name, nickname, structured name and company, so "John & Mary Smith",
