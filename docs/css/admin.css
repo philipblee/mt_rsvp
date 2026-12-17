@@ -93,3 +93,10 @@ table.mail td, table.mail th { text-align: left; padding: 6px 4px; border-bottom
 .toggle.cancelled { background: #f6ecd6; border-color: #c9a24a; color: #7a5a12; }
 .rsvp-row.is-cancelled .name { text-decoration: line-through; color: var(--muted); }
 .btn.small.on { background: #f6ecd6; border-color: #c9a24a; color: #7a5a12; }
+/* v1.30: Show stats table on the Events page. */
+.stats-wrap { margin: 8px 0 16px; }
+.stats th, .stats td { white-space: nowrap; }
+.stats thead th { white-space: normal; vertical-align: bottom; }
+.stats tbody tr { cursor: pointer; }
+.stats tbody tr:hover { background: rgba(0,0,0,.03); }
+.stats td.strong { font-weight: 700; }

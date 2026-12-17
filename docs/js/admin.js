@@ -106,6 +106,15 @@ async function showEventList() {
   newBtn.addEventListener("click", () => showEvent(null));
   const pastBtn = h("button", { class: "btn" }, "+ Add past event");
   pastBtn.addEventListener("click", () => showEvent(null, { past: true }));
+  const statsBox = h("div", {});
+  const statsBtn = h("button", { class: "btn" }, "Show stats");
+  statsBtn.addEventListener("click", async () => {
+    if (statsBox.firstChild) { clear(statsBox); statsBtn.textContent = "Show stats"; return; }
+    statsBtn.disabled = true;
+    try { clear(statsBox).append(await showStats(events)); statsBtn.textContent = "Hide stats"; }
+    catch (e) { clear(statsBox).append(h("p", { class: "small error" }, e.message)); }
+    statsBtn.disabled = false;
+  });
 
   const list = h("ul", { class: "event-list" });
   events.forEach((e) => {
@@ -119,9 +128,49 @@ async function showEventList() {
     list.append(li);
   });
   clear(root).append(h("div", { class: "panel" },
-    h("div", { class: "btn-row" }, newBtn, pastBtn),
+    h("div", { class: "btn-row" }, newBtn, pastBtn, statsBtn),
+    statsBox,
     events.length ? list : h("p", { class: "muted" }, "No events yet. Create one, or import from Meetup."),
   ));
+}
+
+// Show stats: one row per show, same counting as the RSVPs & attendance box on each event (in person).
+async function showStats(events) {
+  const [rs, ps] = await Promise.all([getDocs(collection(db, "rsvps")), getDocs(collection(db, "people"))]);
+  const byEv = new Map();
+  rs.docs.forEach((d) => { const r = { ...d.data(), source: srcOf(d.data()) }; if (!byEv.has(r.eventId)) byEv.set(r.eventId, []); byEv.get(r.eventId).push(r); });
+  const ticked = new Map();
+  ps.docs.forEach((d) => (d.data().attendedEvents || []).forEach((id) => ticked.set(id, (ticked.get(id) || 0) + 1)));
+  const sum = (arr) => arr.reduce((n, r) => n + (Number(r.partySize) || 1), 0);
+  const now = Date.now();
+  const evs = events.filter((e) => e.startsAt && (e.status === "published" || e.happened)).sort((a, b) => b.startsAt - a.startsAt);
+  const td = (v, cls) => h("td", cls ? { class: cls } : {}, v == null ? "—" : String(v));
+  const rows = evs.map((e) => {
+    const all = (byEv.get(e.id) || []).filter((r) => r.mode !== "zoom");
+    const started = e.startsAt.getTime() < now;
+    const live = all.filter((r) => !r.cancelled);
+    const rsvps = live.filter((r) => r.source !== "walk-in");
+    const came = sum(live.filter((r) => r.attended));
+    const room = e.finalAttendance != null ? (e.finalAttendanceHigh ? `${e.finalAttendance}–${e.finalAttendanceHigh}` : e.finalAttendance) : null;
+    const has = all.length > 0;
+    const tr = h("tr", {},
+      h("th", {}, h("div", {}, e.title || "(untitled)"), h("div", { class: "small muted" }, fmtShortDate(e.startsAt))),
+      td(has ? `${rsvps.length} / ${sum(rsvps)}` : null),
+      td(has ? sum(all.filter((r) => r.cancelled)) : null),
+      td(has && started ? sum(rsvps.filter((r) => !r.attended)) : null),
+      td(has ? sum(live.filter((r) => r.source === "walk-in")) : null),
+      td(has && started ? came : null, "strong"),
+      td(room),
+      td(has && started && sum(rsvps) ? Math.round((came / sum(rsvps)) * 100) + "%" : null),
+      td(ticked.get(e.id) || (started ? 0 : null)));
+    tr.addEventListener("click", () => showEvent(e.id));
+    return tr;
+  });
+  return h("div", { class: "grid-wrap stats-wrap" },
+    h("table", { class: "headcount stats" },
+      h("thead", {}, h("tr", {}, ["Show", "RSVPs (parties / people)", "Cancelled", "No-shows", "Walk-ins", "Came (marked)", "Room count", "Came ÷ RSVP'd", "People ticked"].map((t) => h("th", {}, t)))),
+      h("tbody", {}, rows.length ? rows : h("tr", {}, h("td", { colspan: 9, class: "muted small" }, "No shows yet.")))),
+    h("p", { class: "small muted" }, "In person only. Came includes walk-ins and extra guests, so it can be over 100%. People ticked = named People records marked as coming (the Past attendance grid); unnamed guests aren't in it. Tap a show to open it."));
 }
 
 // ---------------- Event editor + RSVPs ----------------
