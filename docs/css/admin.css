@@ -100,3 +100,5 @@ table.mail td, table.mail th { text-align: left; padding: 6px 4px; border-bottom
 .stats tbody tr { cursor: pointer; }
 .stats tbody tr:hover { background: rgba(0,0,0,.03); }
 .stats td.strong { font-weight: 700; }
+/* v1.31: how many actually came, next to Came? */
+.came-select.differs { border-color: var(--ok); font-weight: 700; }

@@ -150,7 +150,8 @@ async function showStats(events) {
     const started = e.startsAt.getTime() < now;
     const live = all.filter((r) => !r.cancelled);
     const rsvps = live.filter((r) => r.source !== "walk-in");
-    const came = sum(live.filter((r) => r.attended));
+    const came = live.reduce((n, r) => n + cameN(r), 0);
+    const extra = rsvps.filter((r) => r.attended).reduce((n, r) => n + cameN(r) - (Number(r.partySize) || 1), 0);
     const room = e.finalAttendance != null ? (e.finalAttendanceHigh ? `${e.finalAttendance}–${e.finalAttendanceHigh}` : e.finalAttendance) : null;
     const has = all.length > 0;
     const tr = h("tr", {},
@@ -159,6 +160,7 @@ async function showStats(events) {
       td(has ? sum(all.filter((r) => r.cancelled)) : null),
       td(has && started ? sum(rsvps.filter((r) => !r.attended)) : null),
       td(has ? sum(live.filter((r) => r.source === "walk-in")) : null),
+      td(has && started ? (extra > 0 ? `+${extra}` : extra) : null),
       td(has && started ? came : null, "strong"),
       td(room),
       td(has && started && sum(rsvps) ? Math.round((came / sum(rsvps)) * 100) + "%" : null),
@@ -168,9 +170,9 @@ async function showStats(events) {
   });
   return h("div", { class: "grid-wrap stats-wrap" },
     h("table", { class: "headcount stats" },
-      h("thead", {}, h("tr", {}, ["Show", "RSVPs (parties / people)", "Cancelled", "No-shows", "Walk-ins", "Came (marked)", "Room count", "Came ÷ RSVP'd", "People ticked"].map((t) => h("th", {}, t)))),
-      h("tbody", {}, rows.length ? rows : h("tr", {}, h("td", { colspan: 9, class: "muted small" }, "No shows yet.")))),
-    h("p", { class: "small muted" }, "In person only. Came includes walk-ins and extra guests, so it can be over 100%. People ticked = named People records marked as coming (the Past attendance grid); unnamed guests aren't in it. Tap a show to open it."));
+      h("thead", {}, h("tr", {}, ["Show", "RSVPs (parties / people)", "Cancelled", "No-shows", "Walk-ins", "Extra / fewer guests", "Came (marked)", "Room count", "Came ÷ RSVP'd", "People ticked"].map((t) => h("th", {}, t)))),
+      h("tbody", {}, rows.length ? rows : h("tr", {}, h("td", { colspan: 10, class: "muted small" }, "No shows yet.")))),
+    h("p", { class: "small muted" }, "In person only. Extra / fewer guests = people who came beyond (or short of) the RSVP'd party size, from the Came number on each RSVP. Came includes walk-ins and extra guests, so it can be over 100%. People ticked = named People records marked as coming (the Past attendance grid); unnamed guests aren't in it. Tap a show to open it."));
 }
 
 // ---------------- Event editor + RSVPs ----------------
@@ -442,6 +444,8 @@ async function shrink(file, maxEdge) {
 // Where an RSVP came from. "web" = the site's own form.
 const SOURCES = [["web", "Online"], ["building-email", "Building email"], ["meetup", "Meetup"], ["building", "Building"], ["personal", "Personal"], ["walk-in", "Walk-in"]];
 // Online RSVPs that came through the building manager's link (?from=building) count as "Building email".
+// How many people actually came on this RSVP: the party size, unless you set a different "came" number (extra guests, or fewer).
+const cameN = (r) => (!r.attended ? 0 : Number.isInteger(r.cameCount) ? r.cameCount : Number(r.partySize) || 1);
 const srcOf = (d) => (d.source === "web" && d.via === "building" ? "building-email" : d.source);
 const sourceLabel = (k) => (SOURCES.find(([x]) => x === k) || [k, k || "Other"])[1];
 
@@ -538,8 +542,8 @@ function rsvpPanel(eventId, ev) {
     const nCancel = sum(rows.filter((r) => r.cancelled));
     const nNoShow = sum(ip.filter(isNoShow));
     const ipRsvp = sum(ip.filter((r) => r.source !== "walk-in"));
-    const ipAtt = sum(ip.filter((r) => r.attended));
-    const zmRsvp = sum(zm); const zmAtt = sum(zm.filter((r) => r.attended));
+    const ipAtt = ip.reduce((n, r) => n + cameN(r), 0);
+    const zmRsvp = sum(zm); const zmAtt = zm.reduce((n, r) => n + cameN(r), 0);
     const fill = ipRsvp ? Math.round((ipAtt / ipRsvp) * 100) + "%" : "—";
     clear(counts).append(
       cnt(`${ipRsvp} / ${ipAtt}`, "In person RSVP / came"),
@@ -555,6 +559,20 @@ function rsvpPanel(eventId, ev) {
     vis.forEach((r) => {
       const tog = h("button", { class: "toggle" + (r.attended ? " on" : r.cancelled ? " cancelled" : ""), type: "button" }, r.attended ? "✓ Came" : r.cancelled ? "Cancelled" : "Came?");
       const comps = compsFor(r);
+      // Marked Came: how many actually came. The RSVP's party size stays as booked.
+      let cameSel = null;
+      if (r.attended && r.source !== "walk-in") {
+        const booked = Number(r.partySize) || 1, n = cameN(r);
+        cameSel = h("select", { class: "party-select came-select" + (n !== booked ? " differs" : ""), title: `RSVP'd ${booked}. How many actually came?` },
+          Array.from({ length: Math.max(12, n, booked) }, (_, i) => h("option", { value: i + 1, selected: i + 1 === n },
+            `${i + 1} came${i + 1 > booked ? ` (+${i + 1 - booked})` : i + 1 < booked ? ` (${i + 1 - booked})` : ""}`)));
+        cameSel.addEventListener("change", async () => {
+          const v = parseInt(cameSel.value, 10);
+          cameSel.disabled = true;
+          try { await updateDoc(doc(db, "rsvps", r.id), { cameCount: v === booked ? null : v }); }
+          catch (e) { alertLike(e.message); cameSel.value = String(n); cameSel.disabled = false; }
+        });
+      }
       tog.addEventListener("click", async () => {
         await updateDoc(doc(db, "rsvps", r.id), { attended: !r.attended, cancelled: false });
         // No email on the RSVP, so the server can't match it to People: record attendance on the person here.
@@ -610,7 +628,7 @@ function rsvpPanel(eventId, ev) {
       actions.append(del);
       const meta = [r.cancelled ? "Cancelled ahead" : started() && isNoShow(r) ? "No-show" : null, r.mode === "zoom" ? "Zoom" : "In person", sourceLabel(r.source), r.email, fmtPhone(r.phone), r.note].filter(Boolean).join(" · ");
       list.append(h("li", { class: "rsvp-row" + (r.cancelled ? " is-cancelled" : "") },
-        tog,
+        tog, cameSel,
         h("div", { class: "who" }, h("div", { class: "name" }, `${r.firstName} ${r.lastName}`, r.partySize > 1 ? ` (+${r.partySize - 1})` : ""), h("div", { class: "meta" }, meta), plus),
         actions));
     });
@@ -728,9 +746,9 @@ function rsvpPanel(eventId, ev) {
       const names = compsFor(r).slice(0, ps - 1).map(personName);
       const extra = ps - 1 - names.length;
       const plus = [...names, ...(extra > 0 ? [`+${extra} guest${extra > 1 ? "s" : ""}`] : [])].join("; ");
-      return [r.lastName, r.firstName, ps, r.mode === "zoom" ? "Zoom" : "In person", sourceLabel(r.source), r.email, fmtPhone(r.phone), r.note, r.attended ? "yes" : r.cancelled ? "cancelled" : "", plus].map(q).join(",");
+      return [r.lastName, r.firstName, ps, r.mode === "zoom" ? "Zoom" : "In person", sourceLabel(r.source), r.email, fmtPhone(r.phone), r.note, r.attended ? "yes" : r.cancelled ? "cancelled" : "", r.attended ? cameN(r) : "", plus].map(q).join(",");
     });
-    const csv = "\ufeff" + ["Last,First,Party size,Mode,Source,Email,Phone,Note,Attended,Plus-ones", ...lines].join("\r\n");
+    const csv = "\ufeff" + ["Last,First,Party size,Mode,Source,Email,Phone,Note,Attended,Came,Plus-ones", ...lines].join("\r\n");
     const when = toDate(ev.startsAt);
     const day = when ? when.toLocaleDateString("en-CA", { timeZone: "America/New_York" }) : "";
     const name = `rsvps ${day} ${ev.title || ""}`.trim().replace(/[^\w\- ]+/g, "").replace(/\s+/g, "-").toLowerCase();
