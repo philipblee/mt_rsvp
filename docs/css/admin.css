@@ -102,3 +102,4 @@ table.mail td, table.mail th { text-align: left; padding: 6px 4px; border-bottom
 .stats td.strong { font-weight: 700; }
 /* v1.31: how many actually came, next to Came? */
 .came-select.differs { border-color: var(--ok); font-weight: 700; }
+.rsvp-row > .came-select { width: auto; flex: 0 0 auto; min-height: 34px; }
