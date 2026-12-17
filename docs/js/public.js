@@ -70,9 +70,23 @@ async function init() {
   } else {
     app.append(h("p", { class: "muted center" }, "The next program will be announced here soon."));
   }
+  // Past programs stay folded away behind a button so the page is just the current program.
   if (past.length && !fromBuilding) {
-    app.append(h("h2", { class: "section-divider" }, h("span", {}, "Past programs")));
-    past.forEach((e) => app.append(eventCard(e, true)));
+    const pastBox = h("div", { class: "past-programs", hidden: true });
+    const toggle = h("button", { class: "btn past-toggle", type: "button", "aria-expanded": "false" }, `Show past programs (${past.length})`);
+    let built = false;
+    toggle.addEventListener("click", () => {
+      if (!built) {
+        pastBox.append(h("h2", { class: "section-divider" }, h("span", {}, "Past programs")));
+        past.forEach((e) => pastBox.append(eventCard(e, true)));
+        built = true;
+      }
+      const open = pastBox.hidden;
+      pastBox.hidden = !open;
+      toggle.setAttribute("aria-expanded", String(open));
+      toggle.textContent = open ? "Hide past programs" : `Show past programs (${past.length})`;
+    });
+    app.append(h("div", { class: "past-toggle-row" }, toggle), pastBox);
   }
   if (autoOpen) {
     const card = document.getElementById(`e-${autoOpen.eventId}`);

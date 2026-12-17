@@ -163,3 +163,7 @@ fieldset.mode legend { font-weight: 600; font-size: .92rem; padding: 0 4px; }
 .version-tag { margin-top: 10px; font-size: .72rem; color: var(--muted); opacity: .7; text-align: center; }
 /* Taps register on the first try on phones (no double-tap-zoom delay or swallowed taps). */
 button, .btn, a, input, select, label { touch-action: manipulation; }
+
+/* "Show past programs" button under the current program. */
+.past-toggle-row { display: flex; justify-content: center; margin: 28px 0 8px; }
+.past-programs[hidden] { display: none; }
