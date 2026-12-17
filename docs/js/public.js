@@ -61,15 +61,17 @@ async function init() {
       upcoming.some((e) => e.rsvpsOpen) ? (guest.email ? "Tap RSVP below. Your details are already filled in. " : "Tap RSVP below to let me know you're coming. ") : "",
       notYou));
   }
-  if (upcoming.length) {
-    upcoming.forEach((e) => {
-      const card = eventCard(e, false);
-      card.classList.add("featured");
-      app.append(card);
-    });
+  // Only the next program gets a full card. Later ones go in the "Coming up" list.
+  const [next, ...later] = upcoming;
+  if (next) {
+    const card = eventCard(next, false);
+    card.classList.add("featured");
+    app.append(card);
   } else {
     app.append(h("p", { class: "muted center" }, "The next program will be announced here soon."));
   }
+  const coming = comingUpList(next, later);
+  if (coming) app.append(coming);
   // Past programs stay folded away behind a button so the page is just the current program.
   if (past.length && !fromBuilding) {
     const pastBox = h("div", { class: "past-programs", hidden: true });
@@ -104,6 +106,43 @@ async function init() {
       } else go();
     }
   }
+}
+
+// "Coming up": Philip's lines from Admin > Settings (e.g. "February: Romantic Love Songs").
+// A line turns into a link once a published program's title appears in it; tapping it opens that program's card.
+// Published later programs with no matching line are listed too, so none go missing.
+function comingUpList(next, later) {
+  const key = (t) => String(t || "").toLowerCase().replace(/&/g, " and ").replace(/[^a-z0-9]+/g, "");
+  const lines = (Array.isArray(settings.comingUp) ? settings.comingUp : []).map((x) => String(x).trim()).filter(Boolean);
+  const used = new Set();
+  const items = [];
+  for (const line of lines) {
+    const k = key(line);
+    if (next && key(next.title).length >= 3 && k.includes(key(next.title))) continue; // already shown above
+    const ev = later.find((e) => !used.has(e.id) && key(e.title).length >= 3 && k.includes(key(e.title)));
+    if (ev) used.add(ev.id);
+    items.push({ text: line, ev });
+  }
+  later.filter((e) => !used.has(e.id)).forEach((e) => items.push({
+    text: `${e.startsAt.toLocaleDateString("en-US", { timeZone: "America/New_York", month: "long", day: "numeric" })}: ${e.title}`, ev: e }));
+  if (!items.length) return null;
+  const list = h("ul", { class: "coming-up-list" });
+  for (const { text, ev } of items) {
+    if (!ev) { list.append(h("li", {}, h("span", { class: "coming-up-text" }, text))); continue; }
+    const btn = h("button", { class: "coming-up-link", type: "button", "aria-expanded": "false" }, text, h("span", { class: "chev", "aria-hidden": "true" }, "›"));
+    const slot = h("div", { class: "coming-up-card", hidden: true });
+    const li = h("li", {}, btn, slot);
+    const open = (show) => {
+      if (show && !slot.firstChild) slot.append(eventCard(ev, false));
+      slot.hidden = !show;
+      btn.setAttribute("aria-expanded", String(show));
+      li.classList.toggle("open", show);
+    };
+    btn.addEventListener("click", () => open(slot.hidden));
+    if (autoOpen && autoOpen.eventId === ev.id) open(true); // invite link for a later program
+    list.append(li);
+  }
+  return h("section", { class: "coming-up" }, h("h2", { class: "section-divider" }, h("span", {}, "Coming up")), list);
 }
 
 function normalize(id, d) {

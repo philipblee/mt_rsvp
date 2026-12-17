@@ -1811,6 +1811,19 @@ function showSettings() {
     try { await setDoc(doc(db, "settings", "site"), data, { merge: true }); settings = { ...settings, ...data }; msg.className = "small ok-note"; msg.textContent = "Saved."; }
     catch (e) { msg.className = "small error"; msg.textContent = e.message; }
   });
+  // "Coming up" lines for the public page, one future program per line.
+  const cuText = h("textarea", { rows: 5, placeholder: "February: Romantic Love Songs\nMarch: Simon and Garfunkel" });
+  cuText.value = (Array.isArray(settings.comingUp) ? settings.comingUp : []).join("\n");
+  const cuMsg = h("p", { class: "small" });
+  const cuSave = h("button", { class: "btn primary", type: "button" }, "Save Coming up list");
+  cuSave.addEventListener("click", async () => {
+    const comingUp = cuText.value.split("\n").map((x) => x.trim()).filter(Boolean).slice(0, 24);
+    try { await setDoc(doc(db, "settings", "site"), { comingUp }, { merge: true }); settings = { ...settings, comingUp }; cuMsg.className = "small ok-note"; cuMsg.textContent = "Saved. It's on the public page now."; }
+    catch (e) { cuMsg.className = "small error"; cuMsg.textContent = e.message; }
+  });
+  const comingUpPanel = h("div", { class: "panel" }, h("h2", {}, "Coming up (public page)"),
+    h("p", { class: "small muted" }, "One future program per line, shown under the current program. A line becomes a link once you publish a program whose title is in the line (for example a program titled \"Simon and Garfunkel\"). Delete a line when its show is over."),
+    cuText, h("div", { class: "btn-row" }, cuSave), cuMsg);
   const vList = h("ul", { class: "rsvp-list" });
   const vUid = h("input", { placeholder: "Their code (UID)" });
   const vName = h("input", { placeholder: "Name, e.g. Concierge desk" });
@@ -1842,7 +1855,7 @@ function showSettings() {
       lbl("Site name (page heading and email sender name)", s.siteName),
       lbl("Largest party size on the RSVP form", s.partySizeMax),
       lbl("Reply-To email", s.replyTo, "Guests who reply to a confirmation reach this address."),
-      msg, save)), viewers);
+      msg, save)), comingUpPanel, viewers);
 }
 
 // Live preview of Markdown text under a textarea (hidden when empty).

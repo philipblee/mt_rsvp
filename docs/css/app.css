@@ -167,3 +167,16 @@ button, .btn, a, input, select, label { touch-action: manipulation; }
 /* "Show past programs" button under the current program. */
 .past-toggle-row { display: flex; justify-content: center; margin: 28px 0 8px; }
 .past-programs[hidden] { display: none; }
+
+/* "Coming up" list of later programs. */
+.coming-up { margin: 24px 0 8px; }
+.coming-up-list { list-style: none; margin: 0; padding: 0; }
+.coming-up-list > li { border-bottom: 1px solid var(--line); }
+.coming-up-list > li:last-child { border-bottom: 0; }
+.coming-up-text, .coming-up-link { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; min-height: 44px; padding: 10px 4px; font: inherit; font-size: 1.05rem; text-align: left; color: var(--ink); }
+.coming-up-text { color: var(--muted); }
+.coming-up-link { background: none; border: 0; cursor: pointer; color: var(--accent); font-weight: 600; }
+.coming-up-link .chev { font-size: 1.4rem; line-height: 1; transition: transform .15s; }
+.coming-up-list > li.open .coming-up-link .chev { transform: rotate(90deg); }
+.coming-up-card { padding: 4px 0 12px; }
+.coming-up-card[hidden] { display: none; }
