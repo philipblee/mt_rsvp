@@ -88,3 +88,8 @@ table.mail td, table.mail th { text-align: left; padding: 6px 4px; border-bottom
 .merge-panel { border: 2px solid var(--accent); }
 .merge-grid td, .merge-grid th { text-align: left; }
 .merge-grid td input:not([type]) { width: 100%; }
+/* v1.29: walk-ins and cancels shown under the RSVP total; cancelled vs no-show. */
+.headcount tfoot tr:not(.total) th, .headcount tfoot tr:not(.total) td { border-top: 0; font-weight: 400; color: var(--muted); }
+.toggle.cancelled { background: #f6ecd6; border-color: #c9a24a; color: #7a5a12; }
+.rsvp-row.is-cancelled .name { text-decoration: line-through; color: var(--muted); }
+.btn.small.on { background: #f6ecd6; border-color: #c9a24a; color: #7a5a12; }

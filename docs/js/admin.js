@@ -402,11 +402,15 @@ function headcount(rows) {
   const keys = [...SOURCES.map(([k]) => k), ...new Set(rows.map((r) => r.source).filter((k) => k && !SOURCES.some(([x]) => x === k)))];
   const tr = (label, rs, cls) => h("tr", { class: cls || "" }, h("th", {}, label),
     h("td", {}, String(sum(rs.filter((r) => r.mode !== "zoom")))), h("td", {}, String(sum(rs.filter((r) => r.mode === "zoom")))), h("td", {}, h("b", {}, String(sum(rs)))));
-  const body = keys.map((k) => [k, rows.filter((r) => r.source === k)]).filter(([, rs]) => rs.length).map(([k, rs]) => tr(sourceLabel(k), rs));
+  // Walk-ins didn't RSVP: keep them out of the RSVP total and show them on their own line below it.
+  const rsvps = rows.filter((r) => r.source !== "walk-in" && !r.cancelled), walkIns = rows.filter((r) => r.source === "walk-in");
+  const cancelled = rows.filter((r) => r.cancelled && r.source !== "walk-in");
+  const body = keys.filter((k) => k !== "walk-in").map((k) => [k, rsvps.filter((r) => r.source === k)]).filter(([, rs]) => rs.length).map(([k, rs]) => tr(sourceLabel(k), rs));
   return h("table", { class: "headcount" },
     h("thead", {}, h("tr", {}, h("th", {}, "Headcount"), h("th", {}, "In person"), h("th", {}, "Zoom"), h("th", {}, "Total"))),
     h("tbody", {}, body.length ? body : h("tr", {}, h("td", { colspan: 4, class: "muted small" }, "No RSVPs yet."))),
-    h("tfoot", {}, tr("All", rows, "total")));
+    h("tfoot", {}, tr("All RSVPs", rsvps, "total"), walkIns.length ? tr("Walk-ins (no RSVP)", walkIns) : null,
+      cancelled.length ? tr("Cancelled (not counted)", cancelled, "muted") : null));
 }
 
 function rsvpPanel(eventId, ev) {
@@ -443,7 +447,9 @@ function rsvpPanel(eventId, ev) {
     await setDoc(doc(db, "people", c.id), { attendedEvents: came ? arrayUnion(eventId) : arrayRemove(eventId), rsvpEvents: arrayUnion(eventId) }, { merge: true });
   }
 
-  const FILTERS = [["all", "All"], ["unmarked", "Not marked"], ["attended", "Attended"], ["in-person", "In person"],
+  const started = () => { const t = toDate(ev.startsAt); return !!t && t.getTime() < Date.now(); };
+  const isNoShow = (r) => !r.attended && !r.cancelled && r.source !== "walk-in";
+  const FILTERS = [["all", "All"], ["unmarked", "Not marked"], ["attended", "Attended"], ["noshow", "No-show"], ["cancelled", "Cancelled"], ["in-person", "In person"],
     ["zoom", "Zoom"], ...SOURCES];
   const summary = h("div", {});
   FILTERS.forEach(([k, label]) => {
@@ -457,8 +463,10 @@ function rsvpPanel(eventId, ev) {
     const q = search.value.trim().toLowerCase();
     return rows.filter((r) => {
       if (q && !`${r.firstName} ${r.lastName}`.toLowerCase().includes(q)) return false;
-      if (filter === "unmarked") return !r.attended;
+      if (filter === "unmarked") return !r.attended && !r.cancelled;
       if (filter === "attended") return r.attended;
+      if (filter === "noshow") return isNoShow(r);
+      if (filter === "cancelled") return !!r.cancelled;
       if (["in-person", "zoom"].includes(filter)) return r.mode === filter;
       if (SOURCES.some(([k]) => k === filter)) return r.source === filter;
       return true;
@@ -466,9 +474,20 @@ function rsvpPanel(eventId, ev) {
   }
 
   function render() {
+    const scrollY = window.scrollY;
+    list.style.minHeight = list.offsetHeight + "px"; // hold the page height while the list is rebuilt
+    try { renderInner(); } finally {
+      list.style.minHeight = "";
+      if (Math.abs(window.scrollY - scrollY) > 1) window.scrollTo(0, scrollY);
+    }
+  }
+  function renderInner() {
     const sum = (arr) => arr.reduce((n, r) => n + (Number(r.partySize) || 1), 0);
-    const ip = rows.filter((r) => r.mode !== "zoom");
-    const zm = rows.filter((r) => r.mode === "zoom");
+    const live = rows.filter((r) => !r.cancelled);
+    const ip = live.filter((r) => r.mode !== "zoom");
+    const zm = live.filter((r) => r.mode === "zoom");
+    const nCancel = sum(rows.filter((r) => r.cancelled));
+    const nNoShow = sum(ip.filter(isNoShow));
     const ipRsvp = sum(ip.filter((r) => r.source !== "walk-in"));
     const ipAtt = sum(ip.filter((r) => r.attended));
     const zmRsvp = sum(zm); const zmAtt = sum(zm.filter((r) => r.attended));
@@ -478,16 +497,17 @@ function rsvpPanel(eventId, ev) {
       cnt(`${zmRsvp} / ${zmAtt}`, "Zoom RSVP / joined"),
       cnt(ev.finalAttendance != null ? (ev.finalAttendanceHigh ? `${ev.finalAttendance}–${ev.finalAttendanceHigh}` : ev.finalAttendance) : ipAtt, ev.finalAttendance != null ? "Official room count" : "In the room (marked)"),
       cnt(fill, "Came ÷ RSVP'd (in person)"),
+      cnt(`${nCancel} / ${started() ? nNoShow : "—"}`, "Cancelled / no-show"),
     );
     clear(summary).append(headcount(rows));
     clear(list);
     const vis = visible().sort((a, b) => `${a.lastName} ${a.firstName}`.localeCompare(`${b.lastName} ${b.firstName}`));
     if (!vis.length) list.append(h("li", { class: "muted small" }, rows.length ? "No matches." : "No RSVPs yet."));
     vis.forEach((r) => {
-      const tog = h("button", { class: "toggle" + (r.attended ? " on" : ""), type: "button" }, r.attended ? "✓ Came" : "Came?");
+      const tog = h("button", { class: "toggle" + (r.attended ? " on" : r.cancelled ? " cancelled" : ""), type: "button" }, r.attended ? "✓ Came" : r.cancelled ? "Cancelled" : "Came?");
       const comps = compsFor(r);
       tog.addEventListener("click", async () => {
-        await updateDoc(doc(db, "rsvps", r.id), { attended: !r.attended });
+        await updateDoc(doc(db, "rsvps", r.id), { attended: !r.attended, cancelled: false });
         // No email on the RSVP, so the server can't match it to People: record attendance on the person here.
         const pid = mainIdOf.get(r.id);
         if (!r.email && pid) await setDoc(doc(db, "people", pid), { attendedEvents: !r.attended ? arrayUnion(eventId) : arrayRemove(eventId), rsvpEvents: arrayUnion(eventId) }, { merge: true });
@@ -521,11 +541,26 @@ function rsvpPanel(eventId, ev) {
         size.disabled = false;
       });
       actions.prepend(size);
+      // Let you know ahead they can't come (weather, sick): a legitimate cancel, not a no-show.
+      if (r.source !== "walk-in") {
+        const cx = h("button", { class: "btn small" + (r.cancelled ? " on" : ""), type: "button", title: r.cancelled ? "Undo: they're back on the list" : "They let you know they can't come (not a no-show)" }, r.cancelled ? "Undo cancel" : "Cancelled");
+        cx.addEventListener("click", async () => {
+          cx.disabled = true;
+          try {
+            const on = !r.cancelled;
+            await updateDoc(doc(db, "rsvps", r.id), { cancelled: on, cancelledAt: on ? serverTimestamp() : null, ...(on ? { attended: false } : {}) });
+            const pid = mainIdOf.get(r.id);
+            if (on && !r.email && pid && r.attended) await setDoc(doc(db, "people", pid), { attendedEvents: arrayRemove(eventId) }, { merge: true });
+            if (on) for (const c of comps) if ((r.companionsAttended || []).includes(c.id)) await setCame(r, c, false);
+          } catch (e) { alertLike(e.message); cx.disabled = false; }
+        });
+        actions.prepend(cx);
+      }
       const del = h("button", { class: "btn small danger", type: "button", title: "Delete" }, "×");
       del.addEventListener("click", () => { if (confirm(`Remove ${r.firstName} ${r.lastName}?`)) deleteDoc(doc(db, "rsvps", r.id)); });
       actions.append(del);
-      const meta = [r.mode === "zoom" ? "Zoom" : "In person", sourceLabel(r.source), r.email, fmtPhone(r.phone), r.note].filter(Boolean).join(" · ");
-      list.append(h("li", { class: "rsvp-row" },
+      const meta = [r.cancelled ? "Cancelled ahead" : started() && isNoShow(r) ? "No-show" : null, r.mode === "zoom" ? "Zoom" : "In person", sourceLabel(r.source), r.email, fmtPhone(r.phone), r.note].filter(Boolean).join(" · ");
+      list.append(h("li", { class: "rsvp-row" + (r.cancelled ? " is-cancelled" : "") },
         tog,
         h("div", { class: "who" }, h("div", { class: "name" }, `${r.firstName} ${r.lastName}`, r.partySize > 1 ? ` (+${r.partySize - 1})` : ""), h("div", { class: "meta" }, meta), plus),
         actions));
@@ -533,7 +568,7 @@ function rsvpPanel(eventId, ev) {
   }
 
   bulk.addEventListener("click", async () => {
-    const vis = visible().filter((r) => !r.attended);
+    const vis = visible().filter((r) => !r.attended && !r.cancelled);
     if (!vis.length || !confirm(`Mark ${vis.length} as attended?`)) return;
     const b = writeBatch(db);
     vis.forEach((r) => {
@@ -554,6 +589,7 @@ function rsvpPanel(eventId, ev) {
     email: h("input", { type: "email", placeholder: "Email (optional)", autocomplete: "off" }),
     phone: h("input", { type: "tel", placeholder: "Phone (optional)", autocomplete: "off" }),
     note: h("input", { placeholder: "Note (optional)", autocomplete: "off" }),
+    toPeople: h("input", { type: "checkbox", checked: true }),
   };
   // Pick someone already in People: fills in their details, and party size = them + their plus-ones.
   let picked = null;
@@ -580,11 +616,12 @@ function rsvpPanel(eventId, ev) {
   const addBtn = h("button", { class: "btn primary", type: "submit" }, "Add RSVP");
   const addForm = h("form", { class: "add-person" },
     h("h3", {}, "Quick add"),
-    h("p", { class: "small muted" }, "For Meetup RSVPs, building RSVPs from the concierge, people who told you in person or by text, and walk-ins. Email is optional; with one, they're added to People."),
+    h("p", { class: "small muted" }, "For Meetup RSVPs, building RSVPs from the concierge, people who told you in person or by text, and walk-ins. Already in People? Find them first. Someone new is added to People too (untick below to skip). Walk-ins are marked Came and don't count as RSVPs."),
     h("div", { class: "field" }, pick, pickList),
     h("div", { class: "grid3" }, a.source, a.mode, a.partySize),
     h("div", { class: "grid2" }, a.firstName, a.lastName),
     h("div", { class: "grid3" }, a.email, a.phone, a.note),
+    h("label", { class: "check small" }, a.toPeople, " Add to People if they're new"),
     h("div", { class: "btn-row" }, addBtn, addMsg));
   addForm.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -593,23 +630,38 @@ function rsvpPanel(eventId, ev) {
     if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { addMsg.className = "small error"; addMsg.textContent = "That email doesn't look right."; return; }
     addBtn.disabled = true;
     // Still the picked person? (You may have typed over the name.)
-    const who = picked && a.firstName.value.trim() === (picked.firstName || "") && a.lastName.value.trim() === (picked.lastName || "") ? picked : null;
+    let who = picked && a.firstName.value.trim() === (picked.firstName || "") && a.lastName.value.trim() === (picked.lastName || "") ? picked : null;
+    const walkIn = a.source.value === "walk-in";
+    let newPerson = false;
     try {
+      // Not picked from People and no email (an email links them up on its own): match by name, or add them as a new person.
+      if (!who && !email) {
+        const same = people.filter((x) => !mainOf(x, people) && normName(personName(x)) === normName(`${a.firstName.value.trim()} ${a.lastName.value.trim()}`));
+        if (same.length === 1) who = same[0];
+        else if (!same.length && a.toPeople.checked) {
+          const id = "p_" + [...crypto.getRandomValues(new Uint8Array(10))].map((x) => x.toString(16).padStart(2, "0")).join("");
+          const p = { firstName: a.firstName.value.trim(), lastName: a.lastName.value.trim(), email: null, phone: fmtPhone(a.phone.value.trim()) || null,
+            notes: a.note.value.trim(), group: null, optIn: false, remoteOnly: false, rsvpEvents: [], attendedEvents: [],
+            addedBy: walkIn ? "walk-in" : "quick-add", createdAt: serverTimestamp(), updatedAt: serverTimestamp() };
+          await setDoc(doc(db, "people", id), p);
+          who = { id, ...p }; people.push(who); newPerson = true;
+        }
+      }
       const ref = await addDoc(collection(db, "rsvps"), {
         ...(who ? { personId: who.id } : {}),
         eventId, firstName: a.firstName.value.trim(), lastName: a.lastName.value.trim(),
         partySize: parseInt(a.partySize.value, 10) || 1,
         mode: a.mode.value, source: a.source.value, email: email || null, phone: fmtPhone(a.phone.value.trim()) || null,
         note: a.note.value.trim() || null, optIn: false,
-        attended: a.source.value === "walk-in", createdAt: serverTimestamp(), createdBy: user.uid,
+        attended: walkIn, createdAt: serverTimestamp(), createdBy: user.uid,
       });
       if (who) {
         // RSVPs without an email don't reach People on their own, so record it on the person here.
-        await setDoc(doc(db, "people", who.id), { rsvpEvents: arrayUnion(eventId), ...(a.source.value === "walk-in" ? { attendedEvents: arrayUnion(eventId) } : {}), updatedAt: serverTimestamp() }, { merge: true });
+        await setDoc(doc(db, "people", who.id), { ...(walkIn ? { attendedEvents: arrayUnion(eventId) } : { rsvpEvents: arrayUnion(eventId) }), updatedAt: serverTimestamp() }, { merge: true });
         mainIdOf.set(ref.id, who.id);
       }
       addMsg.className = "small ok-note";
-      addMsg.textContent = `Added ${a.firstName.value.trim()} (${sourceLabel(a.source.value)}).`;
+      addMsg.textContent = `Added ${a.firstName.value.trim()} (${sourceLabel(a.source.value)}${walkIn ? ", marked Came" : ""}).${newPerson ? " New in People." : who && !picked ? " Matched in People." : ""}`;
       for (const k of ["firstName", "lastName", "email", "phone", "note"]) a[k].value = "";
       a.partySize.value = "1"; pick.value = ""; picked = null;
       a.firstName.focus();
@@ -627,7 +679,7 @@ function rsvpPanel(eventId, ev) {
       const names = compsFor(r).slice(0, ps - 1).map(personName);
       const extra = ps - 1 - names.length;
       const plus = [...names, ...(extra > 0 ? [`+${extra} guest${extra > 1 ? "s" : ""}`] : [])].join("; ");
-      return [r.lastName, r.firstName, ps, r.mode === "zoom" ? "Zoom" : "In person", sourceLabel(r.source), r.email, fmtPhone(r.phone), r.note, r.attended ? "yes" : "", plus].map(q).join(",");
+      return [r.lastName, r.firstName, ps, r.mode === "zoom" ? "Zoom" : "In person", sourceLabel(r.source), r.email, fmtPhone(r.phone), r.note, r.attended ? "yes" : r.cancelled ? "cancelled" : "", plus].map(q).join(",");
     });
     const csv = "\ufeff" + ["Last,First,Party size,Mode,Source,Email,Phone,Note,Attended,Plus-ones", ...lines].join("\r\n");
     const when = toDate(ev.startsAt);
@@ -641,7 +693,7 @@ function rsvpPanel(eventId, ev) {
   const printList = h("button", { class: "btn small primary", type: "button" }, "Print door list");
   printList.addEventListener("click", () => {
     const esc = (v) => String(v ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
-    const inPerson = rows.filter((r) => r.mode !== "zoom")
+    const inPerson = rows.filter((r) => r.mode !== "zoom" && r.source !== "walk-in" && !r.cancelled)
       .sort((x, y) => `${x.lastName || ""} ${x.firstName || ""}`.localeCompare(`${y.lastName || ""} ${y.firstName || ""}`, undefined, { sensitivity: "base" }));
     const total = inPerson.reduce((n, r) => n + (Number(r.partySize) || 1), 0);
     const when = toDate(ev.startsAt);
