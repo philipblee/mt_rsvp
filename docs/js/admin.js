@@ -141,38 +141,67 @@ async function showStats(events) {
   rs.docs.forEach((d) => { const r = { ...d.data(), source: srcOf(d.data()) }; if (!byEv.has(r.eventId)) byEv.set(r.eventId, []); byEv.get(r.eventId).push(r); });
   const ticked = new Map();
   ps.docs.forEach((d) => (d.data().attendedEvents || []).forEach((id) => ticked.set(id, (ticked.get(id) || 0) + 1)));
-  const sum = (arr) => arr.reduce((n, r) => n + (Number(r.partySize) || 1), 0);
+  const size = (r) => Number(r.partySize) || 1;
+  const sum = (arr) => arr.reduce((n, r) => n + size(r), 0);
   const now = Date.now();
   const evs = events.filter((e) => e.startsAt && (e.status === "published" || e.happened)).sort((a, b) => b.startsAt - a.startsAt);
-  const td = (v, cls) => h("td", cls ? { class: cls } : {}, v == null ? "—" : String(v));
-  const rows = evs.map((e) => {
+  // Raw totals in people, in person only. Came = Booked - Cancelled - No-shows + Extra - Fewer + Walk-ins.
+  const stats = evs.map((e) => {
     const all = (byEv.get(e.id) || []).filter((r) => r.mode !== "zoom");
-    const started = e.startsAt.getTime() < now;
-    const live = all.filter((r) => !r.cancelled);
-    const rsvps = live.filter((r) => r.source !== "walk-in");
-    const came = live.reduce((n, r) => n + cameN(r), 0);
-    const extra = rsvps.filter((r) => r.attended).reduce((n, r) => n + cameN(r) - (Number(r.partySize) || 1), 0);
-    const room = e.finalAttendance != null ? (e.finalAttendanceHigh ? `${e.finalAttendance}–${e.finalAttendanceHigh}` : e.finalAttendance) : null;
-    const has = all.length > 0;
+    const booked = all.filter((r) => r.source !== "walk-in");
+    const rsvps = booked.filter((r) => !r.cancelled);
+    const came = all.filter((r) => !r.cancelled).reduce((n, r) => n + cameN(r), 0);
+    const diffs = rsvps.filter((r) => r.attended).map((r) => cameN(r) - size(r));
+    const st = {
+      e, has: all.length > 0, started: e.startsAt.getTime() < now,
+      booked: sum(booked), cancelled: sum(booked.filter((r) => r.cancelled)), rsvpd: sum(rsvps),
+      noShows: sum(rsvps.filter((r) => !r.attended)),
+      extra: diffs.filter((d) => d > 0).reduce((n, d) => n + d, 0),
+      fewer: -diffs.filter((d) => d < 0).reduce((n, d) => n + d, 0),
+      walkIns: sum(all.filter((r) => r.source === "walk-in" && !r.cancelled)),
+      came, ticked: ticked.get(e.id) || 0,
+      room: e.finalAttendance != null ? (e.finalAttendanceHigh ? `${e.finalAttendance}–${e.finalAttendanceHigh}` : e.finalAttendance) : null,
+    };
+    st.multiplier = st.has && st.started && st.booked ? (st.came / st.booked).toFixed(2) : null;
+    st.rate = st.has && st.started && st.rsvpd ? Math.round((st.came / st.rsvpd) * 100) + "%" : null;
+    return st;
+  });
+  const td = (v, cls) => h("td", cls ? { class: cls } : {}, v == null ? "—" : String(v));
+  const after = (st, v) => (st.has && st.started ? v : null);
+  const rows = stats.map((st) => {
     const tr = h("tr", {},
-      h("th", {}, h("div", {}, e.title || "(untitled)"), h("div", { class: "small muted" }, fmtShortDate(e.startsAt))),
-      td(has ? `${rsvps.length} / ${sum(rsvps)}` : null),
-      td(has ? sum(all.filter((r) => r.cancelled)) : null),
-      td(has && started ? sum(rsvps.filter((r) => !r.attended)) : null),
-      td(has ? sum(live.filter((r) => r.source === "walk-in")) : null),
-      td(has && started ? (extra > 0 ? `+${extra}` : extra) : null),
-      td(has && started ? came : null, "strong"),
-      td(room),
-      td(has && started && sum(rsvps) ? Math.round((came / sum(rsvps)) * 100) + "%" : null),
-      td(ticked.get(e.id) || (started ? 0 : null)));
-    tr.addEventListener("click", () => showEvent(e.id));
+      h("th", {}, h("div", {}, st.e.title || "(untitled)"), h("div", { class: "small muted" }, fmtShortDate(st.e.startsAt))),
+      td(st.has ? st.booked : null),
+      td(st.has ? st.cancelled : null),
+      td(after(st, st.noShows)),
+      td(after(st, st.extra ? `+${st.extra}` : 0)),
+      td(after(st, st.fewer ? `−${st.fewer}` : 0)),
+      td(st.has ? st.walkIns : null),
+      td(after(st, st.came), "strong"),
+      td(st.multiplier ? `× ${st.multiplier}` : null),
+      td(st.rate),
+      td(st.room),
+      td(st.ticked || (st.started ? 0 : null)));
+    tr.addEventListener("click", () => showEvent(st.e.id));
     return tr;
+  });
+  const heads = ["Show", "Booked (RSVPs going in)", "Cancelled", "No-shows", "Extra guests", "Fewer than booked", "Walk-ins", "Came", "Came ÷ booked", "Came ÷ RSVP'd", "Room count", "People ticked"];
+  const dl = h("button", { class: "btn small", type: "button" }, "Download stats (CSV)");
+  dl.addEventListener("click", () => {
+    const q = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+    const lines = stats.map((st) => [st.e.startsAt.toLocaleDateString("en-CA", { timeZone: "America/New_York" }), st.e.title,
+      st.has ? st.booked : "", st.has ? st.cancelled : "", after(st, st.noShows) ?? "", after(st, st.extra) ?? "", after(st, st.fewer) ?? "",
+      st.has ? st.walkIns : "", after(st, st.came) ?? "", st.multiplier ?? "", st.rate ?? "", st.room ?? "", st.ticked].map(q).join(","));
+    const csv = "\ufeff" + ["Date,Show,Booked,Cancelled,No-shows,Extra guests,Fewer than booked,Walk-ins,Came,Came per booked,Came per RSVP'd,Room count,People ticked", ...lines].join("\r\n");
+    const a = h("a", { href: URL.createObjectURL(new Blob([csv], { type: "text/csv" })), download: "show-stats.csv" });
+    document.body.append(a); a.click(); a.remove();
   });
   return h("div", { class: "grid-wrap stats-wrap" },
     h("table", { class: "headcount stats" },
-      h("thead", {}, h("tr", {}, ["Show", "RSVPs (parties / people)", "Cancelled", "No-shows", "Walk-ins", "Extra / fewer guests", "Came (marked)", "Room count", "Came ÷ RSVP'd", "People ticked"].map((t) => h("th", {}, t)))),
-      h("tbody", {}, rows.length ? rows : h("tr", {}, h("td", { colspan: 10, class: "muted small" }, "No shows yet.")))),
-    h("p", { class: "small muted" }, "In person only. Extra / fewer guests = people who came beyond (or short of) the RSVP'd party size, from the Came number on each RSVP. Came includes walk-ins and extra guests, so it can be over 100%. People ticked = named People records marked as coming (the Past attendance grid); unnamed guests aren't in it. Tap a show to open it."));
+      h("thead", {}, h("tr", {}, heads.map((t) => h("th", {}, t)))),
+      h("tbody", {}, rows.length ? rows : h("tr", {}, h("td", { colspan: heads.length, class: "muted small" }, "No shows yet.")))),
+    h("p", { class: "small muted" }, "People, in person only. Booked = everyone RSVP'd, including those who later cancelled. Came = Booked − Cancelled − No-shows + Extra guests − Fewer + Walk-ins. Extra and fewer come from the \"came\" number next to ✓ Came on each RSVP. Came ÷ RSVP'd leaves out cancels. People ticked = named People records only. Tap a show to open it."),
+    h("div", { class: "btn-row" }, dl));
 }
 
 // ---------------- Event editor + RSVPs ----------------
