@@ -195,6 +195,7 @@ function eventCard(e, past) {
   }
 
   if (past && e.recap) head.append(h("div", { class: "recap md" }, renderMd(e.recap)));
+  if (!past) { const pv = previewPlayer(e); if (pv) head.append(pv); }
   if (e.description) head.append(collapsible(e.description, past));
 
   if (past && imgs.length) head.append(gallery(imgs, e.title));
@@ -204,6 +205,18 @@ function eventCard(e, past) {
     else head.append(h("p", { class: "muted" }, "RSVPs are not open yet."));
   }
   return card;
+}
+
+// v1.37: short preview clip uploaded by the host. Never autoplays; the guest taps play.
+function previewPlayer(e) {
+  const p = e.preview;
+  // https only (http allowed just for the local emulator).
+  if (!p || !p.url || !/^(https:\/\/|http:\/\/(127\.0\.0\.1|localhost):)/.test(p.url)) return null;
+  const cover = images(e)[0];
+  const player = p.kind === "audio"
+    ? h("audio", { src: p.url, controls: true, preload: "metadata" })
+    : h("video", { src: p.url, controls: true, preload: "metadata", playsinline: true, ...(cover ? { poster: cover.url } : {}) });
+  return h("div", { class: "preview-clip" }, h("p", { class: "preview-label" }, p.kind === "audio" ? "🎧 Listen to a short preview" : "▶ Watch a short preview"), player);
 }
 
 function collapsible(text, startCollapsed) {

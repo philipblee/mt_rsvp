@@ -180,3 +180,8 @@ button, .btn, a, input, select, label { touch-action: manipulation; }
 .coming-up-list > li.open .coming-up-link .chev { transform: rotate(90deg); }
 .coming-up-card { padding: 4px 0 12px; }
 .coming-up-card[hidden] { display: none; }
+/* v1.37 preview clip */
+.preview-clip { margin: .75rem 0 1rem; }
+.preview-label { margin: 0 0 .35rem; font-weight: 600; color: var(--accent); }
+.preview-clip video { width: 100%; max-height: 420px; border-radius: 10px; background: #000; display: block; }
+.preview-clip audio { width: 100%; display: block; }

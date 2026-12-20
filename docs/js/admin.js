@@ -6,7 +6,7 @@ import {
   onSnapshot, serverTimestamp, Timestamp, writeBatch, arrayUnion, arrayRemove,
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 import {
-  getStorage, ref as sref, uploadBytes, getDownloadURL, connectStorageEmulator,
+  getStorage, ref as sref, uploadBytes, uploadBytesResumable, getDownloadURL, deleteObject, connectStorageEmulator,
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-storage.js";
 import { httpsCallable } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-functions.js";
 import { app, db, functions, USE_EMULATOR } from "./firebase.js";
@@ -14,6 +14,7 @@ import { DEFAULTS, VERSION } from "./config.js";
 import { h, clear, fmtPhone } from "./dom.js";
 import { renderMd } from "./md.js";
 import { etInputToDate, dateToEtInput, toDate, fmtShortDate } from "./time.js";
+import { parseEventPaste } from "./importText.js";
 
 const auth = getAuth(app);
 const storage = getStorage(app);
@@ -232,35 +233,71 @@ async function showEvent(id, opts = {}) {
   const meetupUrl = h("input", { placeholder: "https://www.meetup.com/bostonkaraoke/events/…", value: ev.meetupUrl || "" });
   const importBtn = h("button", { class: "btn", type: "button" }, "Import");
   const importMsg = h("p", { class: "small" });
+  // Fills the form from an import. d: { title, description, startsAt, endsAt (Date|ms|ISO), imageUrl, meetupUrl, meetupEventId }
+  const applyImport = (d) => {
+    f.title.value = d.title || f.title.value;
+    f.description.value = d.description || f.description.value;
+    f.description.dispatchEvent(new Event("input"));
+    if (d.startsAt) {
+      f.startsAt.value = dateToEtInput(new Date(d.startsAt));
+      f.zoomStartsAt.value = dateToEtInput(new Date(new Date(d.startsAt).getTime() + DEFAULTS.zoomOffsetMin * 60000));
+    }
+    if (d.endsAt) f.endsAt.value = dateToEtInput(new Date(d.endsAt));
+    if (d.imageUrl && !images.some((i) => i.url === d.imageUrl)) {
+      images.forEach((i) => (i.isCover = false));
+      images.unshift({ url: d.imageUrl, caption: null, isCover: true, sortOrder: 0 });
+      renderImages();
+    }
+    if (d.meetupEventId) meetupState = { meetupUrl: d.meetupUrl, meetupEventId: d.meetupEventId };
+    return d.meetupEventId ? eventsCache.find((x) => x.meetupEventId === d.meetupEventId && x.id !== eventId) : null;
+  };
   importBtn.addEventListener("click", async () => {
     importMsg.textContent = "Importing…"; importMsg.className = "small muted";
     try {
       const res = await httpsCallable(functions, "importMeetupEvent")({ url: meetupUrl.value.trim() });
-      const d = res.data;
-      const dup = eventsCache.find((x) => x.meetupEventId === d.meetupEventId && x.id !== eventId);
-      f.title.value = d.title || f.title.value;
-      f.description.value = d.description || f.description.value;
-      f.description.dispatchEvent(new Event("input"));
-      if (d.startsAt) {
-        f.startsAt.value = dateToEtInput(new Date(d.startsAt));
-        f.zoomStartsAt.value = dateToEtInput(new Date(new Date(d.startsAt).getTime() + DEFAULTS.zoomOffsetMin * 60000));
-      }
-      if (d.endsAt) f.endsAt.value = dateToEtInput(new Date(d.endsAt));
-      if (d.imageUrl && !images.some((i) => i.url === d.imageUrl)) {
-        images.forEach((i) => (i.isCover = false));
-        images.unshift({ url: d.imageUrl, caption: null, isCover: true, sortOrder: 0 });
-        renderImages();
-      }
-      meetupState = { meetupUrl: d.meetupUrl, meetupEventId: d.meetupEventId };
+      const dup = applyImport(res.data);
       importMsg.className = dup ? "small error" : "small ok-note";
       importMsg.textContent = dup
         ? `Imported, but "${dup.title}" already uses this Meetup event. Saving will create a second copy.`
         : "Imported. Check the location, trim Meetup-only text (Venmo, 'RSVP on Meetup'), then save.";
     } catch (e) {
       importMsg.className = "small error";
-      importMsg.textContent = `Import failed: ${e.message}. You can paste the details by hand instead.`;
+      importMsg.textContent = `Import failed: ${e.message}. For a Meetup draft, use "Paste text or open a saved page" below.`;
     }
   });
+
+  // ---- v1.36: import from pasted text or a saved page (for Meetup drafts, which only organizers can see)
+  const pasteTa = h("textarea", { rows: 8, placeholder: "On the Meetup draft page: Ctrl+A, Ctrl+C, then paste here. Or type: title on the first line, then the date and time (e.g. Saturday, January 16, 2027 6:30 PM to 9:00 PM), then the description." });
+  const pasteBtn = h("button", { class: "btn", type: "button" }, "Fill in from text");
+  const pageFile = h("input", { type: "file", accept: ".html,.htm,.mhtml,.mht,.txt,text/html,text/plain" });
+  const pasteMsg = h("p", { class: "small" });
+  const runPaste = (raw, from) => {
+    if (!String(raw || "").trim()) { pasteMsg.className = "small error"; pasteMsg.textContent = "Nothing to read. Paste the text first."; return; }
+    const d = parseEventPaste(raw);
+    if (!d.title && !d.description && !d.startsAt) { pasteMsg.className = "small error"; pasteMsg.textContent = `Couldn't find event details in ${from}.`; return; }
+    const dup = applyImport(d);
+    const found = [d.title && "title", d.description && "description", d.startsAt && "date and time", d.endsAt && "end time"].filter(Boolean);
+    const notes = [];
+    if (!d.startsAt) notes.push(d.dateOnly ? `Found the date (${d.dateOnly}) but no time, so the date wasn't filled in. Set Doors open by hand.` : "No date found, so the date fields were left as they were. Set them when the date is confirmed.");
+    if (dup) notes.push(`"${dup.title}" already uses this Meetup event. Saving will create a second copy.`);
+    notes.push("Add the cover photo by hand. Check the title and trim the description, then save.");
+    pasteMsg.className = dup || !d.startsAt ? "small error" : "small ok-note";
+    pasteMsg.textContent = `Filled in from ${from}: ${found.join(", ") || "nothing"}. ${notes.join(" ")}`;
+  };
+  pasteBtn.addEventListener("click", () => runPaste(pasteTa.value, "the pasted text"));
+  pageFile.addEventListener("change", async () => {
+    const file = pageFile.files && pageFile.files[0];
+    if (!file) return;
+    if (file.size > 20 * 1024 * 1024) { pasteMsg.className = "small error"; pasteMsg.textContent = "That file is too big (over 20 MB)."; return; }
+    runPaste(await file.text(), file.name);
+    pageFile.value = "";
+  });
+  const pastePanel = h("details", {},
+    h("summary", { style: { cursor: "pointer" } }, "No public link yet (Meetup draft)? Paste text or open a saved page"),
+    h("p", { class: "small muted" }, "Paste the draft's text below, or on the Meetup draft page press Ctrl+S, save it, and choose the saved file here. It's read only inside this page. The title, description, date and time are filled in; the cover photo isn't."),
+    pasteTa,
+    h("div", { class: "inline" }, pasteBtn, lbl("Or open a saved page (.html, .mhtml, .txt)", pageFile)),
+    pasteMsg);
   let meetupState = { meetupUrl: ev.meetupUrl || null, meetupEventId: ev.meetupEventId || null };
 
   // ---- Fields
@@ -342,6 +379,75 @@ async function showEvent(id, opts = {}) {
     await persistImages(files.length > 1 ? "Photos uploaded." : "Photo uploaded.");
   });
 
+  // ---- v1.37: preview clip (one short video or audio file per event, stored in Firebase Storage)
+  let preview = ev.preview && ev.preview.url ? { ...ev.preview } : null;
+  const previewBox = h("div", { class: "preview-admin" });
+  const previewFile = h("input", { type: "file", accept: "video/*,audio/*,.mp4,.m4v,.mov,.webm,.mp3,.m4a,.aac,.wav,.ogg" });
+  const previewPick = h("button", { class: "btn", type: "button" }, "Upload preview");
+  previewPick.addEventListener("click", () => previewFile.click());
+  previewFile.style.display = "none";
+  const previewMsg = h("p", { class: "small muted" });
+  const previewNote = (cls, txt) => { previewMsg.className = cls; previewMsg.textContent = txt; };
+  const removeStored = async (p) => { if (p && p.path) await deleteObject(sref(storage, p.path)).catch(() => {}); };
+  // For an existing event, preview changes save right away (like photos).
+  async function persistPreview(note) {
+    if (isNew) { previewNote("small muted", `${note} It will be saved when you create the event.`); return true; }
+    try {
+      await updateDoc(doc(db, "events", eventId), { preview: preview || null, updatedAt: serverTimestamp() });
+      previewNote("small ok-note", `${note} Saved. The site shows it right away.`);
+      return true;
+    } catch (e) { previewNote("small error", `Couldn't save the preview change: ${e.message}`); return false; }
+  }
+  function renderPreview() {
+    clear(previewBox);
+    previewPick.textContent = preview ? "Replace preview" : "Upload preview";
+    if (!preview) { previewBox.append(h("p", { class: "small muted" }, "No preview yet.")); return; }
+    const player = preview.kind === "audio"
+      ? h("audio", { src: preview.url, controls: true, preload: "metadata" })
+      : h("video", { src: preview.url, controls: true, preload: "metadata", playsinline: true });
+    const rm = h("button", { class: "btn small danger", type: "button" }, "Remove preview");
+    rm.addEventListener("click", async () => {
+      if (!confirm("Remove the preview from this event?")) return;
+      const old = preview; preview = null; renderPreview();
+      if (await persistPreview("Preview removed.")) await removeStored(old);
+    });
+    const mb = preview.size ? ` · ${(preview.size / 1048576).toFixed(1)} MB` : "";
+    previewBox.append(player, h("p", { class: "small muted" }, `${preview.kind === "audio" ? "Audio" : "Video"}: ${preview.name || "clip"}${mb}`), h("div", { class: "btn-row" }, rm));
+  }
+  renderPreview();
+  const PREVIEW_MAX_MB = 200;
+  const EXT_TYPES = { mp4: "video/mp4", m4v: "video/mp4", mov: "video/quicktime", webm: "video/webm", mp3: "audio/mpeg", m4a: "audio/mp4", aac: "audio/aac", wav: "audio/wav", ogg: "audio/ogg" };
+  previewFile.addEventListener("change", async () => {
+    const file = previewFile.files && previewFile.files[0];
+    previewFile.value = "";
+    if (!file) return;
+    const ext = (file.name.split(".").pop() || "").toLowerCase();
+    const type = /^(video|audio)\//.test(file.type) ? file.type : EXT_TYPES[ext];
+    if (!type) return previewNote("small error", "That isn't a video or audio file. Use an MP4 video or an MP3 audio file.");
+    if (file.size > PREVIEW_MAX_MB * 1048576) return previewNote("small error", `That file is ${(file.size / 1048576).toFixed(0)} MB. The limit is ${PREVIEW_MAX_MB} MB. Export a shorter or smaller clip.`);
+    const kind = type.startsWith("audio/") ? "audio" : "video";
+    const path = `event-previews/${eventId}/${Date.now()}-${file.name.replace(/[^\w.-]/g, "_")}`;
+    const r = sref(storage, path);
+    previewPick.disabled = true;
+    try {
+      const task = uploadBytesResumable(r, file, { contentType: type, cacheControl: "public, max-age=31536000" });
+      await new Promise((res, rej) => task.on("state_changed",
+        (s) => previewNote("small muted", `Uploading ${file.name}… ${Math.round((100 * s.bytesTransferred) / (s.totalBytes || 1))}%`), rej, res));
+      const url = await getDownloadURL(r);
+      const old = preview;
+      preview = { url, path, kind, contentType: type, name: file.name, size: file.size };
+      renderPreview();
+      const warn = type === "video/quicktime" ? " Note: .mov files may not play in every browser. MP4 is safest." : "";
+      if (await persistPreview(old ? "Preview replaced." : "Preview uploaded.")) {
+        if (old && !isNew) await removeStored(old);
+        if (warn) previewMsg.textContent += warn;
+      }
+      if (isNew && old) await removeStored(old);
+    } catch (e) {
+      previewNote("small error", `Upload failed: ${e.message}`);
+    } finally { previewPick.disabled = false; }
+  });
+
   // ---- Save
   const saveMsg = h("p", { class: "small" });
   const saveBtn = h("button", { class: "btn primary big", type: "button" }, isNew ? "Create event" : "Save changes");
@@ -371,6 +477,7 @@ async function showEvent(id, opts = {}) {
       recap: f.recap.value.trim(),
       images,
       imageUrl: cover ? cover.url : null,
+      preview: preview || null,
       zoomEnabled: !!zoomLink && !happened,
       rsvpsOpen: f.rsvpsOpen.checked && !happened,
       happened,
@@ -410,6 +517,7 @@ async function showEvent(id, opts = {}) {
     h("div", { class: "form" },
       h("div", { class: "inline" }, lbl("Import from Meetup (optional)", meetupUrl), importBtn),
       importMsg,
+      pastePanel,
       lbl("Title", f.title),
       lbl("Theme", f.theme),
       h("div", { class: "grid3" },
@@ -424,6 +532,9 @@ async function showEvent(id, opts = {}) {
       h("h3", {}, "Images"),
       h("p", { class: "small muted" }, "Only use photos you took and are comfortable making public."),
       imgWrap, fileInput, uploadMsg,
+      h("h3", {}, "Preview clip"),
+      h("p", { class: "small muted" }, "Optional. One short video (MP4) or audio (MP3) clip, about 15 seconds. Guests see a player on the event and tap to play; it never plays by itself. Uploading a new one replaces the old one."),
+      previewBox, h("div", { class: "btn-row" }, previewPick, previewFile), previewMsg,
       h("h3", {}, "Status"),
       h("label", { class: "check" }, f.published, h("span", {}, "Published (visible on the site)")),
       h("label", { class: "check" }, f.rsvpsOpen, h("span", {}, "RSVPs open")),

@@ -103,3 +103,5 @@ table.mail td, table.mail th { text-align: left; padding: 6px 4px; border-bottom
 /* v1.31: how many actually came, next to Came? */
 .came-select.differs { border-color: var(--ok); font-weight: 700; }
 .rsvp-row > .came-select { width: auto; flex: 0 0 auto; min-height: 34px; }
+.preview-admin video { width: 100%; max-width: 480px; max-height: 320px; border-radius: 10px; background: #000; display: block; }
+.preview-admin audio { width: 100%; max-width: 480px; display: block; }
