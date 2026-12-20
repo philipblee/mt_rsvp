@@ -47,6 +47,15 @@ function rsvpToken(rsvpId, secret) {
 }
 
 const DEFAULT_SITE_URL = "https://philipblee.github.io/mt_rsvp/";
+// v1.38: series. Music programs keep the site name as the email heading; Special Programs use the series name.
+const SERIES_DEFAULTS = { music: "MT Music Program", special: "MT Special Programs" };
+function seriesName(key, settings) {
+  const names = (settings && settings.seriesNames) || {};
+  return String(names[key] || "").trim() || SERIES_DEFAULTS[key] || SERIES_DEFAULTS.music;
+}
+function headerName(ev, settings) {
+  return ev && ev.series === "special" ? seriesName("special", settings) : (settings.siteName || "Philip Lee's Music Program");
+}
 function siteUrl(settings) {
   let u = (settings && settings.siteUrl) || DEFAULT_SITE_URL;
   if (!u.endsWith("/")) u += "/";
@@ -80,7 +89,7 @@ function buildMessage({ kind, ev, rsvp, rsvpId, zoomLink, settings, unsubscribeU
   const t = eventTimes(ev);
   const start = zoom ? t.zoom : t.doors;
   const cal = calendarInfo(ev, rsvp.mode, zoomLink);
-  const site = settings.siteName || "Philip Lee's Music Program";
+  const site = headerName(ev, settings);
   const location = ev.location || DEFAULT_LOCATION;
   const when = `${fmtDate(start)} at ${timeWithLocal(start, rsvp.timeZone)}`;
 
@@ -150,7 +159,7 @@ ${unsubscribeUrl ? `<a href="${escHtml(unsubscribeUrl)}" style="color:#6b6259">U
 // Invitation to an upcoming program, with personal one-tap RSVP buttons.
 function buildInvite({ ev, person, settings, links, unsubscribeUrl }) {
   const t = eventTimes(ev);
-  const site = settings.siteName || "Philip Lee's Music Program";
+  const site = headerName(ev, settings);
   const location = ev.location || DEFAULT_LOCATION;
   const hi = person.firstName ? `Hi ${person.firstName},` : "Hi,";
   const desc = String(ev.description || "").trim();
@@ -174,6 +183,7 @@ ${cover ? `<img src="${escHtml(cover.url)}" alt="" style="width:100%;max-width:5
 ${short ? `<div style="margin:12px 0">${mdToHtml(short)}</div>` : ""}
 <p style="margin:20px 0 4px"><strong>Coming? One tap to RSVP:</strong></p>
 <p>${button(links.inPerson, "RSVP in person")}${links.zoom ? button(links.zoom, "RSVP on Zoom", false) : ""}</p>
+${links.decline ? `<p style="font-size:14px;color:#6b6259">Can't make it? <a href="${escHtml(links.decline)}" style="color:#6b6259">Let me know</a>.</p>` : ""}
 <p style="font-size:14px;color:#6b6259">Your details are already filled in, so you just confirm. <a href="${escHtml(links.page)}" style="color:#6b6259">See the program page</a>.</p>
 <p style="color:#6b6259;font-size:13px;margin-top:24px;border-top:1px solid #eee;padding-top:12px">
 These RSVP buttons are personal to you, so please share the program page instead of this email.<br>
@@ -184,6 +194,7 @@ ${unsubscribeUrl ? `<a href="${escHtml(unsubscribeUrl)}" style="color:#6b6259">U
     ...lines.map(([k, v]) => `${k}: ${v}`), "", mdToText(short), "",
     `RSVP in person: ${links.inPerson}`,
     links.zoom ? `RSVP on Zoom: ${links.zoom}` : "",
+    links.decline ? `Can't make it? Let me know: ${links.decline}` : "",
     "", "These links are personal to you, so please share the program page instead:", links.page,
     unsubscribeUrl ? `\nUnsubscribe: ${unsubscribeUrl}` : "",
   ].join("\n");
@@ -218,5 +229,5 @@ async function send({ to, msg, settings, gmailUser, gmailPass, unsubscribeUrl })
 
 module.exports = {
   buildMessage, buildInvite, send, unsubUrl, unsubToken, emailKey, escHtml,
-  rsvpToken, manageUrl, inviteUrl, siteUrl,
+  rsvpToken, manageUrl, inviteUrl, siteUrl, seriesName, headerName,
 };

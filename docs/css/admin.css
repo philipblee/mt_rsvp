@@ -105,3 +105,9 @@ table.mail td, table.mail th { text-align: left; padding: 6px 4px; border-bottom
 .rsvp-row > .came-select { width: auto; flex: 0 0 auto; min-height: 34px; }
 .preview-admin video { width: 100%; max-width: 480px; max-height: 320px; border-radius: 10px; background: #000; display: block; }
 .preview-admin audio { width: 100%; max-width: 480px; display: block; }
+
+/* v1.38 */
+.pill.series { color: #5b4b8a; border-color: #5b4b8a; }
+.stats-wrap .field select.series-filter { width: auto; min-width: 220px; }
+.stats-wrap .field { display: inline-flex; gap: 8px; align-items: center; }
+.declined-note { color: var(--accent); }

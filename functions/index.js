@@ -200,15 +200,92 @@ exports.importMeetupEvent = onCall({ timeoutSeconds: 30 }, async (req) => {
 });
 
 // ---------- Personal invite link: ?g=<token> fills in the guest's details ----------
-exports.getGuest = onCall(async (req) => {
-  const token = req.data && req.data.token;
-  if (typeof token !== "string" || token.length < 16 || token.length > 64) throw new HttpsError("invalid-argument", "Bad link");
+async function personByToken(token) {
   let q = await db.collection("people").where("token", "==", token).limit(1).get();
   // After two People records are merged, the removed record's link still works.
   if (q.empty) q = await db.collection("people").where("oldTokens", "array-contains", token).limit(1).get();
-  if (q.empty) throw new HttpsError("not-found", "This invite link isn't valid any more.");
-  const p = q.docs[0].data();
+  return q.empty ? null : q.docs[0];
+}
+const validToken = (t) => typeof t === "string" && t.length >= 16 && t.length <= 64;
+
+// v1.38: also records that the person opened their link (and for which program), for "opened but didn't RSVP".
+exports.getGuest = onCall(async (req) => {
+  const token = req.data && req.data.token;
+  if (!validToken(token)) throw new HttpsError("invalid-argument", "Bad link");
+  const d = await personByToken(token);
+  if (!d) throw new HttpsError("not-found", "This invite link isn't valid any more.");
+  const p = d.data();
+  try {
+    const now = FieldValue.serverTimestamp();
+    const upd = { linkOpenedAt: now, linkOpens: FieldValue.increment(1) };
+    if (!p.linkFirstOpenedAt) upd.linkFirstOpenedAt = now;
+    const eventId = req.data.eventId;
+    if (typeof eventId === "string" && eventId && eventId.length <= 64 && !eventId.includes("/")) {
+      const ev = await db.doc(`events/${eventId}`).get();
+      if (ev.exists && ev.data().status === "published" && !(p.opened && p.opened[eventId])) upd.opened = { [eventId]: now };
+    }
+    await d.ref.set(upd, { merge: true });
+  } catch (e) { logger.warn("link open not recorded", { err: e.message }); }
   return { firstName: p.firstName || "", lastName: p.lastName || "", email: p.email, phone: p.phone ? fmtPhone(p.phone) : "" };
+});
+
+// ---------- v1.38: "Can't make it" (decline with a reason) ----------
+// One decline per person per program (declines/{eventId}__{personId}); a later RSVP removes it.
+const DECLINE_REASONS = ["busy", "not-interested", "other"];
+exports.declineRsvp = onCall(async (req) => {
+  const d = req.data || {};
+  const str = (v, max) => (typeof v === "string" ? v.trim().slice(0, max) : "");
+  const eventId = str(d.eventId, 64);
+  const firstName = str(d.firstName, 40), lastName = str(d.lastName, 40);
+  const email = str(d.email, 120).toLowerCase();
+  const reason = d.reason;
+  const otherText = str(d.otherText, 500);
+  if (!eventId || eventId.includes("/") || !DECLINE_REASONS.includes(reason)) throw new HttpsError("invalid-argument", "Please pick a reason.");
+  if (!firstName) throw new HttpsError("invalid-argument", "Please enter your name.");
+  if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new HttpsError("invalid-argument", "Please enter a valid email address.");
+  const evSnap = await db.doc(`events/${eventId}`).get();
+  const ev = evSnap.exists ? evSnap.data() : null;
+  if (!ev || ev.status !== "published" || !ev.rsvpsOpen || ev.happened) throw new HttpsError("failed-precondition", "This program isn't taking replies any more.");
+
+  // Who is it? Their personal link first, then their email.
+  const tokenDoc = validToken(d.token) ? await personByToken(d.token) : null;
+  if (!tokenDoc && !email) throw new HttpsError("invalid-argument", "Please enter your email address.");
+  let ref = tokenDoc ? tokenDoc.ref : db.doc(`people/${emailKey(email)}`);
+  const cur = tokenDoc || (await ref.get());
+  const optIn = typeof d.optIn === "boolean" ? d.optIn : null;
+  const upd = { updatedAt: FieldValue.serverTimestamp() };
+  if (!cur.exists) {
+    Object.assign(upd, { email, firstName, lastName, optIn: !!optIn, token: newToken(), addedBy: "decline", createdAt: FieldValue.serverTimestamp() });
+  } else if (optIn !== null && cur.data().email) upd.optIn = optIn;
+  await ref.set(upd, { merge: true });
+  if (optIn && (email || (cur.exists && cur.data().email))) await db.doc(`unsubscribes/${emailKey(email || cur.data().email)}`).delete().catch(() => {});
+
+  await db.doc(`declines/${eventId}__${ref.id}`).set({
+    eventId, personId: ref.id, firstName, lastName,
+    email: email || (cur.exists && cur.data().email) || null,
+    guestToken: tokenDoc ? d.token : null,
+    reason, otherText: reason === "other" ? otherText : "",
+    createdAt: FieldValue.serverTimestamp(),
+  });
+  logger.info("decline", { eventId, reason });
+  return { ok: true };
+});
+
+// A yes RSVP replaces that person's "Can't make it" for the same program.
+exports.clearDeclineOnRsvp = onDocumentCreated("rsvps/{rsvpId}", async (event) => {
+  const r = event.data && event.data.data();
+  if (!r || !r.eventId || r.source === "walk-in") return;
+  const ds = await db.collection("declines").where("eventId", "==", r.eventId).get();
+  if (ds.empty) return;
+  const ids = new Set([r.personId, r.email ? emailKey(r.email) : null].filter(Boolean));
+  const email = (r.email || "").toLowerCase();
+  for (const d of ds.docs) {
+    const x = d.data();
+    if (ids.has(x.personId) || (email && x.email === email) || (r.guestToken && x.guestToken === r.guestToken)) {
+      await d.ref.delete();
+      logger.info("decline replaced by RSVP", { eventId: r.eventId, personId: x.personId });
+    }
+  }
 });
 
 // ---------- Guest changes or cancels their own RSVP (link in every email) ----------
@@ -285,6 +362,7 @@ exports.sendInvites = onCall({ secrets: MAIL_SECRETS, timeoutSeconds: 540 }, asy
     const links = {
       inPerson: inviteUrl(settings, { token, eventId, mode: "in-person" }),
       zoom: ev.zoomEnabled ? inviteUrl(settings, { token, eventId, mode: "zoom" }) : null,
+      decline: token ? inviteUrl(settings, { token, eventId, mode: "decline" }) : null,
       page: siteUrl(settings),
     };
     const unsubscribeUrl = unsubUrl(to, secret);
@@ -303,17 +381,21 @@ exports.sendInvites = onCall({ secrets: MAIL_SECRETS, timeoutSeconds: 540 }, asy
     return { sent: 1, to };
   }
 
-  const [people, unsubs, rsvps] = await Promise.all([
+  const [people, unsubs, rsvps, declines] = await Promise.all([
     db.collection("people").get(),
     db.collection("unsubscribes").get(),
     db.collection("rsvps").where("eventId", "==", eventId).get(),
+    db.collection("declines").where("eventId", "==", eventId).get(),
   ]);
+  // Said "Can't make it" to this program: don't invite them again.
+  const declinedIds = new Set(declines.docs.map((d) => d.data().personId));
+  const declinedEmails = new Set(declines.docs.map((d) => d.data().email).filter(Boolean));
   const unsub = new Set(unsubs.docs.map((d) => d.data().email));
   const going = new Set(rsvps.docs.map((d) => (d.data().email || "").toLowerCase()).filter(Boolean));
   const goingIds = new Set(rsvps.docs.map((d) => d.data().personId).filter(Boolean));
   const byId = new Map(people.docs.map((d) => [d.id, d.data()]));
   const textedFor = (q) => !!(q && q.texted && q.texted[eventId]);
-  let alreadyInvited = 0, alreadyRsvpd = 0, alreadyTexted = 0, remoteSkipped = 0;
+  let alreadyInvited = 0, alreadyRsvpd = 0, alreadyTexted = 0, remoteSkipped = 0, declined = 0;
   const todo = [];
   for (const d of people.docs) {
     const p = d.data();
@@ -321,11 +403,12 @@ exports.sendInvites = onCall({ secrets: MAIL_SECRETS, timeoutSeconds: 540 }, asy
     if (!p.email || !p.optIn || unsub.has(p.email)) continue;
     if (p.remoteOnly && !ev.zoomEnabled) { remoteSkipped++; continue; } // Zoom-only people, in-person-only program
     if (going.has(p.email) || goingIds.has(d.id) || (p.withId && goingIds.has(p.withId))) { alreadyRsvpd++; continue; }
+    if (declinedIds.has(d.id) || declinedEmails.has(p.email) || (p.withId && declinedIds.has(p.withId))) { declined++; continue; }
     if (textedFor(p) || textedFor(main)) { alreadyTexted++; continue; }
     if ((p.invitedEvents || []).includes(eventId)) { alreadyInvited++; continue; }
     todo.push(d);
   }
-  if (mode !== "send") return { count: todo.length, alreadyInvited, alreadyRsvpd, alreadyTexted, remoteSkipped };
+  if (mode !== "send") return { count: todo.length, alreadyInvited, alreadyRsvpd, alreadyTexted, remoteSkipped, declined };
 
   const LIMIT = 400; // Gmail allows ~500 a day
   let sent = 0; const failed = [];

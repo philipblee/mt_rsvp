@@ -10,7 +10,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-storage.js";
 import { httpsCallable } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-functions.js";
 import { app, db, functions, USE_EMULATOR } from "./firebase.js";
-import { DEFAULTS, VERSION } from "./config.js";
+import { DEFAULTS, VERSION, seriesKey, seriesName } from "./config.js";
 import { h, clear, fmtPhone } from "./dom.js";
 import { renderMd } from "./md.js";
 import { etInputToDate, dateToEtInput, toDate, fmtShortDate } from "./time.js";
@@ -89,7 +89,10 @@ function go(tab) {
   if (tab === "settings") return showSettings();
 }
 
-function stopRsvpListener() { if (unsubRsvps) { unsubRsvps(); unsubRsvps = null; } }
+function stopRsvpListener() {
+  if (unsubRsvps) { unsubRsvps(); unsubRsvps = null; }
+  if (typeof unsubDeclines === "function") { unsubDeclines(); unsubDeclines = null; }
+}
 
 // ---------------- Events list ----------------
 
@@ -122,6 +125,7 @@ async function showEventList() {
     const li = h("li", {},
       h("span", { class: "when" }, e.startsAt ? fmtShortDate(e.startsAt) : "—"),
       h("span", { class: "ttl" }, e.title || "(untitled)"),
+      seriesKey(e) === "special" ? h("span", { class: "pill series" }, seriesName("special", settings)) : null,
       h("span", { class: "pill " + (e.status === "published" ? "pub" : "draft") }, e.status === "published" ? "Published" : "Draft"),
       e.rsvpsOpen ? h("span", { class: "pill" }, "RSVPs open") : null,
     );
@@ -137,7 +141,9 @@ async function showEventList() {
 
 // Show stats: one row per show, same counting as the RSVPs & attendance box on each event (in person).
 async function showStats(events) {
-  const [rs, ps] = await Promise.all([getDocs(collection(db, "rsvps")), getDocs(collection(db, "people"))]);
+  const [rs, ps, ds] = await Promise.all([getDocs(collection(db, "rsvps")), getDocs(collection(db, "people")), getDocs(collection(db, "declines")).catch(() => ({ docs: [] }))]);
+  const declinedN = new Map();
+  ds.docs.forEach((d) => declinedN.set(d.data().eventId, (declinedN.get(d.data().eventId) || 0) + 1));
   const byEv = new Map();
   rs.docs.forEach((d) => { const r = { ...d.data(), source: srcOf(d.data()) }; if (!byEv.has(r.eventId)) byEv.set(r.eventId, []); byEv.get(r.eventId).push(r); });
   const ticked = new Map();
@@ -160,7 +166,7 @@ async function showStats(events) {
       extra: diffs.filter((d) => d > 0).reduce((n, d) => n + d, 0),
       fewer: -diffs.filter((d) => d < 0).reduce((n, d) => n + d, 0),
       walkIns: sum(all.filter((r) => r.source === "walk-in" && !r.cancelled)),
-      came, ticked: ticked.get(e.id) || 0,
+      came, ticked: ticked.get(e.id) || 0, declined: declinedN.get(e.id) || 0,
       room: e.finalAttendance != null ? (e.finalAttendanceHigh ? `${e.finalAttendance}–${e.finalAttendanceHigh}` : e.finalAttendance) : null,
     };
     st.multiplier = st.has && st.started && st.booked ? (st.came / st.booked).toFixed(2) : null;
@@ -169,7 +175,19 @@ async function showStats(events) {
   });
   const td = (v, cls) => h("td", cls ? { class: cls } : {}, v == null ? "—" : String(v));
   const after = (st, v) => (st.has && st.started ? v : null);
-  const rows = stats.map((st) => {
+  // v1.38: filter by series.
+  const seriesSel = h("select", { class: "series-filter" },
+    h("option", { value: "all" }, "All series"),
+    h("option", { value: "music" }, seriesName("music", settings)),
+    h("option", { value: "special" }, seriesName("special", settings)));
+  const tbody = h("tbody", {});
+  const shown = () => stats.filter((st) => seriesSel.value === "all" || seriesKey(st.e) === seriesSel.value);
+  const draw = () => {
+    const rows = shown().map(rowOf);
+    clear(tbody).append(...(rows.length ? rows : [h("tr", {}, h("td", { colspan: heads.length, class: "muted small" }, "No shows yet."))]));
+  };
+  seriesSel.addEventListener("change", draw);
+  const rowOf = (st) => {
     const tr = h("tr", {},
       h("th", {}, h("div", {}, st.e.title || "(untitled)"), h("div", { class: "small muted" }, fmtShortDate(st.e.startsAt))),
       td(st.has ? st.booked : null),
@@ -182,26 +200,29 @@ async function showStats(events) {
       td(st.multiplier ? `× ${st.multiplier}` : null),
       td(st.rate),
       td(st.room),
-      td(st.ticked || (st.started ? 0 : null)));
+      td(st.ticked || (st.started ? 0 : null)),
+      td(st.declined || null));
     tr.addEventListener("click", () => showEvent(st.e.id));
     return tr;
-  });
-  const heads = ["Show", "Booked (RSVPs going in)", "Cancelled", "No-shows", "Extra guests", "Fewer than booked", "Walk-ins", "Came", "Came ÷ booked", "Came ÷ RSVP'd", "Room count", "People ticked"];
+  };
+  const heads = ["Show", "Booked (RSVPs going in)", "Cancelled", "No-shows", "Extra guests", "Fewer than booked", "Walk-ins", "Came", "Came ÷ booked", "Came ÷ RSVP'd", "Room count", "People ticked", "Can't make it"];
   const dl = h("button", { class: "btn small", type: "button" }, "Download stats (CSV)");
   dl.addEventListener("click", () => {
     const q = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
-    const lines = stats.map((st) => [st.e.startsAt.toLocaleDateString("en-CA", { timeZone: "America/New_York" }), st.e.title,
+    const lines = shown().map((st) => [st.e.startsAt.toLocaleDateString("en-CA", { timeZone: "America/New_York" }), st.e.title, seriesName(seriesKey(st.e), settings),
       st.has ? st.booked : "", st.has ? st.cancelled : "", after(st, st.noShows) ?? "", after(st, st.extra) ?? "", after(st, st.fewer) ?? "",
-      st.has ? st.walkIns : "", after(st, st.came) ?? "", st.multiplier ?? "", st.rate ?? "", st.room ?? "", st.ticked].map(q).join(","));
-    const csv = "\ufeff" + ["Date,Show,Booked,Cancelled,No-shows,Extra guests,Fewer than booked,Walk-ins,Came,Came per booked,Came per RSVP'd,Room count,People ticked", ...lines].join("\r\n");
+      st.has ? st.walkIns : "", after(st, st.came) ?? "", st.multiplier ?? "", st.rate ?? "", st.room ?? "", st.ticked, st.declined].map(q).join(","));
+    const csv = "\ufeff" + ["Date,Show,Series,Booked,Cancelled,No-shows,Extra guests,Fewer than booked,Walk-ins,Came,Came per booked,Came per RSVP'd,Room count,People ticked,Can't make it", ...lines].join("\r\n");
     const a = h("a", { href: URL.createObjectURL(new Blob([csv], { type: "text/csv" })), download: "show-stats.csv" });
     document.body.append(a); a.click(); a.remove();
   });
+  draw();
   return h("div", { class: "grid-wrap stats-wrap" },
+    h("div", { class: "inline" }, h("label", { class: "field" }, h("span", { class: "label" }, "Series"), seriesSel)),
     h("table", { class: "headcount stats" },
       h("thead", {}, h("tr", {}, heads.map((t) => h("th", {}, t)))),
-      h("tbody", {}, rows.length ? rows : h("tr", {}, h("td", { colspan: heads.length, class: "muted small" }, "No shows yet.")))),
-    h("p", { class: "small muted" }, "People, in person only. Booked = everyone RSVP'd, including those who later cancelled. Came = Booked − Cancelled − No-shows + Extra guests − Fewer + Walk-ins. Extra and fewer come from the \"came\" number next to ✓ Came on each RSVP. Came ÷ RSVP'd leaves out cancels. People ticked = named People records only. Tap a show to open it."),
+      tbody),
+    h("p", { class: "small muted" }, "People, in person only. Booked = everyone RSVP'd, including those who later cancelled. Came = Booked − Cancelled − No-shows + Extra guests − Fewer + Walk-ins. Extra and fewer come from the \"came\" number next to ✓ Came on each RSVP. Came ÷ RSVP'd leaves out cancels. People ticked = named People records only. Can't make it = replies with a reason (not counted anywhere else). Tap a show to open it."),
     h("div", { class: "btn-row" }, dl));
 }
 
@@ -304,6 +325,9 @@ async function showEvent(id, opts = {}) {
   const f = {
     title: h("input", { value: ev.title || "", required: true, maxlength: 140 }),
     theme: h("input", { value: ev.theme || "", maxlength: 140, placeholder: "e.g. Elvis tribute" }),
+    series: h("select", {},
+      h("option", { value: "music", selected: seriesKey(ev) === "music" }, seriesName("music", settings)),
+      h("option", { value: "special", selected: seriesKey(ev) === "special" }, seriesName("special", settings))),
     startsAt: h("input", { type: "datetime-local", value: dateToEtInput(toDate(ev.startsAt)) }),
     zoomStartsAt: h("input", { type: "datetime-local", value: dateToEtInput(toDate(ev.zoomStartsAt)) }),
     endsAt: h("input", { type: "datetime-local", value: dateToEtInput(toDate(ev.endsAt)) }),
@@ -469,6 +493,7 @@ async function showEvent(id, opts = {}) {
     const data = {
       title: f.title.value.trim(),
       theme: f.theme.value.trim(),
+      series: f.series.value === "special" ? "special" : "music",
       startsAt: Timestamp.fromDate(startsAt),
       zoomStartsAt: Timestamp.fromDate(zoomStartsAt),
       endsAt: endsAt ? Timestamp.fromDate(endsAt) : null,
@@ -519,6 +544,7 @@ async function showEvent(id, opts = {}) {
       importMsg,
       pastePanel,
       lbl("Title", f.title),
+      lbl("Series", f.series, "Shown on the event. Rename the series in Settings."),
       lbl("Theme", f.theme),
       h("div", { class: "grid3" },
         lbl("Doors & appetizers (ET)", f.startsAt),
@@ -556,6 +582,7 @@ async function showEvent(id, opts = {}) {
     h("div", { class: "btn-row" }, back),
     h("h2", { style: { margin: "4px 0 12px" } }, ev.title || "(untitled)"),
     rsvpPanel(eventId, ev),
+    declinePanel(eventId, ev),
     textInvitePanel(eventId, ev),
     invitePanel(eventId, ev),
     details,
@@ -954,6 +981,46 @@ function rsvpPanel(eventId, ev) {
   return panel;
 }
 
+// ---- v1.38: "Can't make it" replies for this program: tally by reason, with the Other text.
+const DECLINE_LABELS = { busy: "Would love to come but busy", "not-interested": "Not interested in this program", other: "Other" };
+let unsubDeclines = null;
+function declinePanel(eventId, ev) {
+  const panel = h("details", { class: "panel" });
+  const sum = h("summary", { style: { cursor: "pointer", fontWeight: 600 } }, "Can't make it");
+  const tally = h("div", { class: "counts" });
+  const list = h("ul", { class: "rsvp-list" });
+  panel.append(sum, h("p", { class: "small muted" }, "People who tapped \"Can't make it\" on the site or in an invite email. They don't count in the headcount, get no reminders, and aren't emailed invites for this program again. If they RSVP later, their reply here is removed."), tally, list);
+  let rows = [], rsvpKeys = new Set();
+  const draw = () => {
+    sum.textContent = `Can't make it (${rows.length})`;
+    clear(tally).append(...Object.entries(DECLINE_LABELS).map(([k, l]) => cnt(rows.filter((r) => r.reason === k).length, l)));
+    clear(list);
+    if (!rows.length) list.append(h("li", { class: "muted small" }, "No one yet."));
+    rows.sort((a, b) => `${a.lastName} ${a.firstName}`.localeCompare(`${b.lastName} ${b.firstName}`)).forEach((r) => {
+      const when = toDate(r.createdAt);
+      const also = rsvpKeys.has(r.personId) || (r.email && rsvpKeys.has(r.email));
+      const del = h("button", { class: "btn small danger", type: "button", title: "Delete this reply" }, "×");
+      del.addEventListener("click", () => { if (confirm(`Delete ${r.firstName}'s "Can't make it"?`)) deleteDoc(doc(db, "declines", r.id)).catch((e) => alertLike(e.message)); });
+      list.append(h("li", { class: "rsvp-row" },
+        h("div", { class: "who" }, h("div", { class: "name" }, `${r.firstName || ""} ${r.lastName || ""}`.trim()),
+          h("div", { class: "meta" }, [DECLINE_LABELS[r.reason] || r.reason, r.email, when ? when.toLocaleDateString("en-US", { month: "short", day: "numeric" }) : null, also ? "⚠ also has an RSVP" : null].filter(Boolean).join(" · ")),
+          r.reason === "other" && r.otherText ? h("div", { class: "meta" }, `“${r.otherText}”`) : null),
+        h("div", { class: "row-actions" }, del)));
+    });
+  };
+  if (unsubDeclines) unsubDeclines();
+  unsubDeclines = onSnapshot(query(collection(db, "declines"), where("eventId", "==", eventId)), (snap) => {
+    rows = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    draw();
+  }, () => {});
+  getDocs(query(collection(db, "rsvps"), where("eventId", "==", eventId))).then((rs) => {
+    rs.docs.forEach((d) => { const x = d.data(); if (x.cancelled) return; if (x.personId) rsvpKeys.add(x.personId); if (x.email) rsvpKeys.add(x.email.toLowerCase()); });
+    draw();
+  }).catch(() => {});
+  draw();
+  return panel;
+}
+
 let unsubText = null;
 // ---- Invite by text, from inside the event: who you've texted, who has RSVP'd, in batches.
 function textInvitePanel(eventId, ev) {
@@ -970,7 +1037,7 @@ function textInvitePanel(eventId, ev) {
   const counts = h("p", { class: "small" });
   const search = h("input", { type: "search", placeholder: "Search name or unit" });
   const filters = h("div", { class: "filters" });
-  [["todo", "Not texted yet"], ["texted", "Texted, no RSVP yet"], ["going", "RSVP'd"], ["all", "Everyone"]].forEach(([k, label]) => {
+  [["todo", "Not texted yet"], ["texted", "Texted, no RSVP yet"], ["opened", "Opened link, no RSVP"], ["going", "RSVP'd"], ["declined", "Can't make it"], ["all", "Everyone"]].forEach(([k, label]) => {
     const c = h("button", { class: "chip" + (k === filter ? " on" : ""), type: "button" }, label);
     c.addEventListener("click", () => { filter = k; filters.querySelectorAll(".chip").forEach((x) => x.classList.toggle("on", x === c)); render(); });
     filters.append(c);
@@ -988,6 +1055,14 @@ function textInvitePanel(eventId, ev) {
     going = ids;
   }
   const textedAt = (p) => toDate(p.texted && p.texted[eventId]);
+  // v1.38: opened their personal link for this program; said "Can't make it".
+  const openedAt = (p) => toDate(p.opened && p.opened[eventId]);
+  let declined = new Map();
+  getDocs(query(collection(db, "declines"), where("eventId", "==", eventId))).then((ds) => {
+    ds.docs.forEach((d) => { const x = d.data(); declined.set(x.personId, x); if (x.email) declined.set(x.email, x); });
+    if (people.length) render();
+  }).catch(() => {});
+  const declineOf = (p) => declined.get(p.id) || (p.email && declined.get(p.email)) || null;
   async function link(p) {
     if (!p.token) {
       const t = [...crypto.getRandomValues(new Uint8Array(16))].map((x) => x.toString(16).padStart(2, "0")).join("");
@@ -1004,21 +1079,28 @@ function textInvitePanel(eventId, ev) {
   function render() {
     const q = search.value.trim().toLowerCase();
     const pool = people.filter((p) => !mainOf(p, people) && !(p.remoteOnly && !ev.zoomEnabled));
+    const waiting = (p) => !going.has(p.id) && !declineOf(p);
     const nGoing = pool.filter((p) => going.has(p.id)).length;
-    const nTexted = pool.filter((p) => !going.has(p.id) && textedAt(p)).length;
-    counts.textContent = `${pool.length} people · ${nTexted} texted, waiting · ${nGoing} RSVP'd · ${pool.length - nTexted - nGoing} not texted yet`;
+    const nDecl = pool.filter((p) => !going.has(p.id) && declineOf(p)).length;
+    const nTexted = pool.filter((p) => waiting(p) && textedAt(p)).length;
+    const nOpened = pool.filter((p) => waiting(p) && openedAt(p)).length;
+    counts.textContent = `${pool.length} people · ${nTexted} texted, waiting · ${nOpened} opened their link, no RSVP · ${nGoing} RSVP'd · ${nDecl} can't make it · ${pool.filter((p) => waiting(p) && !textedAt(p)).length} not texted yet`;
     const vis = pool.filter((p) => {
       if (q && !`${personName(p)} ${p.group || ""}`.toLowerCase().includes(q)) return false;
-      if (filter === "todo") return !going.has(p.id) && !textedAt(p);
-      if (filter === "texted") return !going.has(p.id) && !!textedAt(p);
+      if (filter === "todo") return waiting(p) && !textedAt(p);
+      if (filter === "texted") return waiting(p) && !!textedAt(p);
+      if (filter === "opened") return waiting(p) && !!openedAt(p);
       if (filter === "going") return going.has(p.id);
+      if (filter === "declined") return !going.has(p.id) && !!declineOf(p);
       return true;
     });
     clear(list);
     if (!vis.length) list.append(h("li", { class: "muted small" }, "No one here."));
     vis.forEach((p) => {
       const t = textedAt(p);
-      const status = going.has(p.id) ? "✓ RSVP'd" : t ? `texted ${t.toLocaleDateString("en-US", { month: "short", day: "numeric" })}` : p.phone ? "" : "no phone: use Copy link";
+      const md = (d) => d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+      const o = openedAt(p), dc = declineOf(p);
+      const status = going.has(p.id) ? "✓ RSVP'd" : [dc ? `can't make it (${DECLINE_LABELS[dc.reason] || dc.reason})` : null, t ? `texted ${md(t)}` : null, o ? `opened link ${md(o)}` : null].filter(Boolean).join(" · ") || (p.phone ? "" : "no phone: use Copy link");
       const comps = companionsOf(p, people);
       const actions = h("div", { class: "row-actions" });
       if (p.phone) {
@@ -1077,7 +1159,7 @@ function invitePanel(eventId, ev) {
       const r = (await call("preview")).data;
       count = r.count;
       status.textContent = `${r.count} ${r.count === 1 ? "person" : "people"} to invite (OK to email, not yet RSVP'd, not yet invited).`
-        + (r.alreadyRsvpd ? ` ${r.alreadyRsvpd} already RSVP'd.` : "") + (r.alreadyTexted ? ` ${r.alreadyTexted} already texted.` : "") + (r.alreadyInvited ? ` ${r.alreadyInvited} already invited.` : "") + (r.remoteSkipped ? ` ${r.remoteSkipped} Zoom-only people skipped (no Zoom this time).` : "");
+        + (r.alreadyRsvpd ? ` ${r.alreadyRsvpd} already RSVP'd.` : "") + (r.alreadyTexted ? ` ${r.alreadyTexted} already texted.` : "") + (r.alreadyInvited ? ` ${r.alreadyInvited} already invited.` : "") + (r.remoteSkipped ? ` ${r.remoteSkipped} Zoom-only people skipped (no Zoom this time).` : "") + (r.declined ? ` ${r.declined} can't make it.` : "");
       sendBtn.disabled = !count;
       sendBtn.textContent = count ? `Send invites to ${count}` : "Send invites";
     } catch (e) { status.textContent = e.message; }
@@ -1135,8 +1217,15 @@ function companionsOf(m, people) {
 
 async function showPeople() {
   clear(root).append(h("p", { class: "muted" }, "Loading…"));
-  const [ps, us, evs] = await Promise.all([getDocs(collection(db, "people")), getDocs(collection(db, "unsubscribes")), loadEvents()]);
+  const [ps, us, evs, ds] = await Promise.all([getDocs(collection(db, "people")), getDocs(collection(db, "unsubscribes")), loadEvents(),
+    getDocs(collection(db, "declines")).catch(() => ({ docs: [] }))]);
   const unsub = new Set(us.docs.map((d) => d.data().email));
+  // v1.38: "Can't make it" replies, matched to a person by id or email.
+  const declines = ds.docs.map((d) => d.data());
+  const declinesOf = (p) => declines.filter((x) => x.personId === p.id || (p.email && x.email === p.email));
+  const upcomingIds = new Set(evs.filter((e) => e.status === "published" && !e.happened && e.startsAt && e.startsAt > new Date()).map((e) => e.id));
+  // Opened their personal link for an upcoming program but haven't RSVP'd or said "Can't make it".
+  const openedNoReply = (p) => Object.keys(p.opened || {}).filter((id) => upcomingIds.has(id) && !(p.rsvpEvents || []).includes(id) && !declinesOf(p).some((x) => x.eventId === id));
   const titles = Object.fromEntries(evs.map((e) => [e.id, e.title]));
   let people = ps.docs.map((d) => ({ id: d.id, ...d.data() }))
     .map((p) => ({ ...p, unsubscribed: !!p.email && unsub.has(p.email), canEmail: !!p.email && !!p.optIn && !unsub.has(p.email) }))
@@ -1173,7 +1262,7 @@ async function showPeople() {
   let filter = "all";
   const search = h("input", { type: "search", placeholder: "Search name, email or phone" });
   const filters = h("div", { class: "filters" });
-  [["all", "Everyone"], ["email", "OK to email"], ["came", "Has attended"], ["never", "Not on record yet"], ["nocontact", "No phone or email"], ["plus", "Plus-ones"], ["remote", "Zoom only"], ["dups", "Possible duplicates"]].forEach(([k, label]) => {
+  [["all", "Everyone"], ["email", "OK to email"], ["came", "Has attended"], ["never", "Not on record yet"], ["nocontact", "No phone or email"], ["plus", "Plus-ones"], ["remote", "Zoom only"], ["opened", "Opened link, no RSVP"], ["declined", "Can't make it"], ["dups", "Possible duplicates"]].forEach(([k, label]) => {
     const c = h("button", { class: "chip" + (k === filter ? " on" : ""), type: "button" }, label);
     c.addEventListener("click", () => { filter = k; filters.querySelectorAll(".chip").forEach((x) => x.classList.toggle("on", x === c)); render(); });
     filters.append(c);
@@ -1244,6 +1333,8 @@ async function showPeople() {
       if (filter === "plus") return !!mainOf(p, people);
       if (filter === "remote") return !!p.remoteOnly;
       if (filter === "dups") return dups.has(p.id);
+      if (filter === "opened") return openedNoReply(p).length > 0;
+      if (filter === "declined") return declinesOf(p).length > 0;
       if (filter === "email") return p.canEmail;
       if (filter === "came") return (p.attendedEvents || []).length > 0;
       if (filter === "never") return !(p.rsvpEvents || []).length && !(p.attendedEvents || []).length;
@@ -1293,9 +1384,16 @@ async function showPeople() {
       const att = new Set(p.attendedEvents || []);
       const progs = [...new Set([...(p.attendedEvents || []), ...(p.rsvpEvents || [])])].filter((id) => titles[id])
         .map((id) => (att.has(id) ? `✓ ${titles[id]}` : titles[id])).join(", ");
+      const md = (d) => d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+      const lastOpen = toDate(p.linkOpenedAt);
+      const onr = openedNoReply(p);
+      const linkInfo = lastOpen ? `Opened link ${md(lastOpen)}${p.linkOpens > 1 ? ` (${p.linkOpens} times)` : ""}${onr.length ? `, no RSVP yet for ${onr.map((id) => titles[id]).join(", ")}` : ""}` : null;
+      const decl = declinesOf(p).filter((x) => titles[x.eventId]).map((x) => `${titles[x.eventId]} (${DECLINE_LABELS[x.reason] || x.reason}${x.reason === "other" && x.otherText ? `: “${x.otherText}”` : ""})`).join("; ");
       list.append(h("li", { class: "rsvp-row" },
         h("div", { class: "who" }, h("div", { class: "name" }, `${p.firstName || ""} ${p.lastName || ""}`.trim() || p.email || p.phone),
           h("div", { class: "meta" }, meta), progs ? h("div", { class: "meta" }, progs) : null,
+          decl ? h("div", { class: "meta declined-note" }, `Can't make it: ${decl}`) : null,
+          linkInfo ? h("div", { class: "meta" }, linkInfo) : null,
           p.notes ? h("div", { class: "meta" }, `Note: ${p.notes}`) : null),
         h("div", { class: "row-actions" }, text, main && !p.email && !p.phone ? null : link, edit, mergeBtn, del)));
     });
@@ -1542,6 +1640,8 @@ async function showPeople() {
           notes: notes.value.trim() || null,
           rsvpEvents: uni("rsvpEvents"), attendedEvents: uni("attendedEvents"), invitedEvents: uni("invitedEvents"),
           texted: { ...(D.texted || {}), ...(K.texted || {}) },
+          opened: { ...(D.opened || {}), ...(K.opened || {}) },
+          linkOpens: (Number(K.linkOpens) || 0) + (Number(D.linkOpens) || 0),
           token: K.token || D.token || null,
           oldTokens: [...new Set([...(K.oldTokens || []), ...(D.oldTokens || []), K.token && D.token ? D.token : null].filter(Boolean))],
           mergedFrom: [...new Set([...(K.mergedFrom || []), ...(D.mergedFrom || []), drop.id])],
@@ -1550,6 +1650,9 @@ async function showPeople() {
         const first = ms(K.createdAt) <= ms(D.createdAt) ? K.createdAt : D.createdAt;
         if (first) out.createdAt = first;
         if (!out.texted || !Object.keys(out.texted).length) delete out.texted;
+        if (!Object.keys(out.opened).length) delete out.opened;
+        if (!out.linkOpens) delete out.linkOpens;
+        if (ms(D.linkOpenedAt) !== Infinity && (ms(K.linkOpenedAt) === Infinity || ms(D.linkOpenedAt) > ms(K.linkOpenedAt))) out.linkOpenedAt = D.linkOpenedAt;
         Object.keys(out).forEach((k) => out[k] === undefined && delete out[k]);
         // Everything that points at the record being removed.
         const [byId, byComp, byEmail] = await Promise.all([
@@ -1570,6 +1673,12 @@ async function showPeople() {
         moved.forEach((c) => b2.update(doc(db, "people", c.id), { withId: keep.id, withName: personName(out), updatedAt: serverTimestamp() }));
         b2.delete(doc(db, "people", drop.id));
         await b2.commit();
+        // "Can't make it" replies follow the kept record (best effort).
+        try {
+          const dq = await getDocs(query(collection(db, "declines"), where("personId", "==", drop.id)));
+          for (const d of dq.docs) await updateDoc(d.ref, { personId: keep.id });
+          declines.forEach((x) => { if (x.personId === drop.id) x.personId = keep.id; });
+        } catch (e) { console.warn("declines not re-pointed", e); }
         // Update the list in place.
         const merged = { ...out, id: keep.id, updatedAt: new Date(), unsubscribed: !!out.email && unsub.has(out.email) };
         merged.canEmail = !!merged.email && !!merged.optIn && !merged.unsubscribed;
@@ -1910,6 +2019,8 @@ function showSettings() {
     siteName: h("input", { value: settings.siteName || DEFAULTS.siteName }),
     partySizeMax: h("input", { type: "number", min: 1, max: 20, value: settings.partySizeMax || DEFAULTS.partySizeMax }),
     replyTo: h("input", { type: "email", value: settings.replyTo || "", placeholder: "Where guest replies go" }),
+    seriesMusic: h("input", { value: seriesName("music", settings), maxlength: 60 }),
+    seriesSpecial: h("input", { value: seriesName("special", settings), maxlength: 60 }),
   };
   const msg = h("p", { class: "small" });
   const save = h("button", { class: "btn primary" }, "Save settings");
@@ -1918,6 +2029,10 @@ function showSettings() {
       siteName: s.siteName.value.trim() || DEFAULTS.siteName,
       partySizeMax: Math.max(1, Math.min(20, parseInt(s.partySizeMax.value, 10) || DEFAULTS.partySizeMax)),
       replyTo: s.replyTo.value.trim(),
+      seriesNames: {
+        music: s.seriesMusic.value.trim() || DEFAULTS.seriesNames.music,
+        special: s.seriesSpecial.value.trim() || DEFAULTS.seriesNames.special,
+      },
     };
     try { await setDoc(doc(db, "settings", "site"), data, { merge: true }); settings = { ...settings, ...data }; msg.className = "small ok-note"; msg.textContent = "Saved."; }
     catch (e) { msg.className = "small error"; msg.textContent = e.message; }
@@ -1966,6 +2081,9 @@ function showSettings() {
       lbl("Site name (page heading and email sender name)", s.siteName),
       lbl("Largest party size on the RSVP form", s.partySizeMax),
       lbl("Reply-To email", s.replyTo, "Guests who reply to a confirmation reach this address."),
+      h("div", { class: "grid2" },
+        lbl("Series name: music programs", s.seriesMusic, "Label on music events."),
+        lbl("Series name: special programs", s.seriesSpecial, "Label on non-music events (talks). Also the heading of their emails.")),
       msg, save)), comingUpPanel, viewers);
 }
 

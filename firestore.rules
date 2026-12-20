@@ -76,6 +76,12 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
+    // v1.38 "Can't make it" replies. Written only by the declineRsvp function.
+    match /declines/{id} {
+      allow read, update, delete: if isAdmin();
+      allow create: if false;
+    }
+
     match /people/{key} {
       allow read, write: if isAdmin();
     }

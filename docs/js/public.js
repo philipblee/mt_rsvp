@@ -3,7 +3,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 import { httpsCallable } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-functions.js";
 import { db, functions } from "./firebase.js";
-import { DEFAULTS, VERSION } from "./config.js";
+import { DEFAULTS, VERSION, seriesKey, seriesName } from "./config.js";
 import { h, clear, fmtPhone } from "./dom.js";
 import { renderMd } from "./md.js";
 import { fmtDate, timeWithLocal, toDate, viewerTz } from "./time.js";
@@ -34,22 +34,24 @@ async function init() {
 
   if (params.get("manage") && params.get("t")) return showManage(params.get("manage"), params.get("t"));
 
-  // Personal invite link: ?g=<token>[&e=<eventId>&mode=in-person|zoom]
-  if (params.get("g")) {
-    try {
-      const res = await httpsCallable(functions, "getGuest")({ token: params.get("g") });
-      saveGuest({ ...res.data, token: params.get("g") });
-    } catch (e) { console.warn("invite link not recognized", e); }
-  }
-  if (params.get("e")) autoOpen = { eventId: params.get("e"), mode: params.get("mode") === "zoom" ? "zoom" : "in-person" };
-  // Keep personal tokens out of the address bar so a copied URL is safe to share.
-  if (params.has("g") || params.has("e")) history.replaceState(null, "", location.pathname + (params.has("emulator") ? "?emulator=1" : ""));
-
   const snap = await getDocs(query(collection(db, "events"), where("status", "==", "published")));
   const events = snap.docs.map((d) => normalize(d.id, d.data()));
   const now = Date.now();
   const upcoming = events.filter((e) => !isPast(e, now)).sort((a, b) => a.startsAt - b.startsAt);
   const past = events.filter((e) => isPast(e, now)).sort((a, b) => b.startsAt - a.startsAt);
+
+  // Personal invite link: ?g=<token>[&e=<eventId>&mode=in-person|zoom|decline]
+  // getGuest also records that they opened it, for the program in the link (or the next program shown).
+  if (params.get("g")) {
+    try {
+      const openedFor = params.get("e") || (upcoming[0] && upcoming[0].id) || "";
+      const res = await httpsCallable(functions, "getGuest")({ token: params.get("g"), eventId: openedFor });
+      saveGuest({ ...res.data, token: params.get("g") });
+    } catch (e) { console.warn("invite link not recognized", e); }
+  }
+  if (params.get("e")) autoOpen = { eventId: params.get("e"), mode: ["zoom", "decline"].includes(params.get("mode")) ? params.get("mode") : "in-person" };
+  // Keep personal tokens out of the address bar so a copied URL is safe to share.
+  if (params.has("g") || params.has("e")) history.replaceState(null, "", location.pathname + (params.has("emulator") ? "?emulator=1" : ""));
 
   clear(app);
   const guest = loadGuest();
@@ -92,7 +94,7 @@ async function init() {
   }
   if (autoOpen) {
     const card = document.getElementById(`e-${autoOpen.eventId}`);
-    const btn = card && card.querySelector(".rsvp > button");
+    const btn = card && card.querySelector(autoOpen.mode === "decline" ? ".rsvp .decline-open" : ".rsvp > button");
     if (btn) {
       btn.click();
       const radio = card.querySelector(`input[name=mode][value="${autoOpen.mode}"]`);
@@ -177,6 +179,7 @@ function eventCard(e, past) {
   if (cover && !past) card.append(h("img", { class: "cover", src: cover.url, alt: e.title, loading: "eager" }));
 
   const head = h("div", { class: "event-body" },
+    h("p", { class: "event-series series-" + seriesKey(e) }, seriesName(seriesKey(e), settings)),
     h("p", { class: "event-date" }, fmtDate(e.startsAt)),
     h("h3", { class: "event-title" }, e.title),
     e.theme ? h("p", { class: "event-theme" }, e.theme) : null,
@@ -257,9 +260,95 @@ function openLightbox(im, title) {
 function rsvpSection(e) {
   const wrap = h("section", { class: "rsvp" });
   const open = h("button", { class: "btn primary big", type: "button" }, "RSVP: count me in");
-  open.addEventListener("click", () => { open.remove(); wrap.append(rsvpForm(e, wrap)); });
-  wrap.append(open);
+  // v1.38: "Can't make it" with a reason (feedback for Philip). Doesn't count in the headcount.
+  const no = h("button", { class: "link-btn decline-open", type: "button" }, "Can't make it");
+  const noRow = h("p", { class: "center decline-row" }, no);
+  const reset = () => { clear(wrap).append(open, noRow); };
+  open.addEventListener("click", () => { clear(wrap).append(rsvpForm(e, wrap)); });
+  no.addEventListener("click", () => { clear(wrap).append(declineForm(e, wrap, reset)); });
+  reset();
   return wrap;
+}
+
+const DECLINE_REASONS = [
+  ["busy", "Would love to come but busy"],
+  ["not-interested", "Not interested in this program"],
+  ["other", "Other"],
+];
+function declineForm(e, wrap, back) {
+  const err = h("p", { class: "error", role: "alert" });
+  const other = h("textarea", { name: "otherText", rows: 2, maxlength: 500, placeholder: "Tell me more (optional)" });
+  const otherBox = h("div", { class: "decline-other", hidden: true }, other);
+  const reasons = h("fieldset", { class: "mode decline-reasons" }, h("legend", {}, "Sorry you can't make it! Mind telling me why?"),
+    DECLINE_REASONS.map(([v, label]) => h("label", { class: "choice" }, h("input", { type: "radio", name: "reason", value: v }), h("span", {}, h("strong", {}, label)))),
+    otherBox);
+  reasons.addEventListener("change", () => { otherBox.hidden = reasons.querySelector("input[name=reason]:checked")?.value !== "other"; if (!otherBox.hidden) other.focus(); });
+  const saved = loadGuest();
+  const viaLink = !!(saved && saved.token);
+  const form = h("form", { class: "rsvp-form decline-form", novalidate: true },
+    reasons,
+    h("div", { class: "row2" },
+      field("First name", h("input", { name: "firstName", autocomplete: "given-name", required: true, maxlength: 40 })),
+      field("Last name", h("input", { name: "lastName", autocomplete: "family-name", maxlength: 40 })),
+    ),
+    field(viaLink ? "Email (optional)" : "Email", h("input", { name: "email", type: "email", autocomplete: "email", maxlength: 120 })),
+    h("label", { class: "check" }, h("input", { type: "checkbox", name: "optIn", checked: true }),
+      h("span", {}, "Keep me posted about future programs")),
+    h("div", { class: "hp", "aria-hidden": "true" }, h("label", {}, "Website", h("input", { name: "website", tabindex: "-1", autocomplete: "off" }))),
+    err,
+    h("div", { class: "btn-row" },
+      h("button", { class: "btn primary", type: "submit" }, "Send"),
+      h("button", { class: "btn back-btn", type: "button" }, "Back")),
+  );
+  form.querySelector(".back-btn").addEventListener("click", back);
+  if (saved) {
+    for (const k of ["firstName", "lastName", "email"]) if (saved[k]) form.elements[k].value = saved[k];
+    if (saved.email || viaLink) {
+      [form.elements.firstName.closest(".row2"), form.elements.email.closest(".field")].forEach((el) => el.classList.add("idf"));
+      form.classList.add("known");
+      const edit = h("button", { class: "link-btn small", type: "button" }, "Edit details");
+      edit.addEventListener("click", () => { form.classList.remove("known"); edit.remove(); });
+      form.prepend(h("p", { class: "welcome" }, "Replying as ", h("strong", {}, `${saved.firstName} ${saved.lastName || ""}`.trim()), saved.email ? ` (${saved.email}). ` : ". ", edit));
+    }
+  }
+  form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    err.textContent = "";
+    const f = new FormData(form);
+    if (f.get("website")) return;
+    const data = {
+      eventId: e.id,
+      reason: f.get("reason"),
+      otherText: String(f.get("otherText") || "").trim(),
+      firstName: String(f.get("firstName") || "").trim(),
+      lastName: String(f.get("lastName") || "").trim(),
+      email: String(f.get("email") || "").trim().toLowerCase(),
+      optIn: f.get("optIn") === "on",
+    };
+    const known = loadGuest();
+    if (known && known.token && known.firstName === data.firstName) data.token = String(known.token).slice(0, 64);
+    if (!data.reason) return (err.textContent = "Please pick a reason.");
+    if (!data.firstName) return (err.textContent = "Please enter your name.");
+    if (!data.token && !data.email) return (err.textContent = "Please enter your email address.");
+    if (data.email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(data.email)) return (err.textContent = "Please enter a valid email address.");
+    const btn = form.querySelector("button[type=submit]");
+    btn.disabled = true; btn.textContent = "Sending…";
+    try {
+      await httpsCallable(functions, "declineRsvp")(data);
+    } catch (e2) {
+      console.error(e2);
+      btn.disabled = false; btn.textContent = "Send";
+      err.textContent = e2.message && !/internal/i.test(e2.message) ? e2.message : "Sorry, that didn't go through. Please try again in a moment.";
+      return;
+    }
+    saveGuest({ ...data, email: data.email || (known && known.email) || "", phone: known && known.phone, token: known && known.token });
+    clear(wrap).append(h("div", { class: "confirm" },
+      h("h4", {}, `Thanks for letting me know, ${data.firstName}.`),
+      h("p", {}, "Hope to see you at a future program!"),
+      h("p", { class: "small muted" }, "Change your mind? Reload this page and tap \"RSVP: count me in\". If you had already RSVP'd, use the Change/cancel link in your confirmation email to cancel it.")));
+    wrap.scrollIntoView({ behavior: "smooth", block: "start" });
+  });
+  return form;
 }
 
 function rsvpForm(e, wrap) {
