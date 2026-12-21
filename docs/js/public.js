@@ -23,6 +23,23 @@ const params = new URLSearchParams(location.search);
 let autoOpen = null; // { eventId, mode } from an invite link
 // The building manager's email link (?from=building): upcoming programs only, and RSVPs are tagged so you can count them.
 const fromBuilding = params.get("from") === "building";
+// v1.39: each series has its own page. The main link is the music program; ?series=special is MT Special Programs.
+// An invite link for a special program (?e=<id>) opens the special page by itself.
+let pageSeries = params.get("series") === "special" ? "special" : "music";
+const seriesQuery = () => (pageSeries === "special" ? "series=special" : "");
+const pageHref = () => {
+  const q = [seriesQuery(), params.has("emulator") ? "emulator=1" : ""].filter(Boolean).join("&");
+  return location.pathname + (q ? "?" + q : "");
+};
+
+// The Special Programs page gets its own heading (the series name, editable in Admin > Settings).
+function specialHeader() {
+  const name = seriesName("special", settings);
+  document.getElementById("site-name").textContent = name;
+  document.title = name;
+  const eyebrow = document.querySelector(".site-header .eyebrow");
+  if (eyebrow) eyebrow.textContent = "Talks and special evenings";
+}
 
 async function init() {
   try {
@@ -35,7 +52,11 @@ async function init() {
   if (params.get("manage") && params.get("t")) return showManage(params.get("manage"), params.get("t"));
 
   const snap = await getDocs(query(collection(db, "events"), where("status", "==", "published")));
-  const events = snap.docs.map((d) => normalize(d.id, d.data()));
+  const allEvents = snap.docs.map((d) => normalize(d.id, d.data()));
+  const linked = params.get("e") && allEvents.find((e) => e.id === params.get("e"));
+  if (linked) pageSeries = seriesKey(linked);
+  const events = allEvents.filter((e) => seriesKey(e) === pageSeries);
+  if (pageSeries === "special") specialHeader();
   const now = Date.now();
   const upcoming = events.filter((e) => !isPast(e, now)).sort((a, b) => a.startsAt - b.startsAt);
   const past = events.filter((e) => isPast(e, now)).sort((a, b) => b.startsAt - a.startsAt);
@@ -51,7 +72,7 @@ async function init() {
   }
   if (params.get("e")) autoOpen = { eventId: params.get("e"), mode: ["zoom", "decline"].includes(params.get("mode")) ? params.get("mode") : "in-person" };
   // Keep personal tokens out of the address bar so a copied URL is safe to share.
-  if (params.has("g") || params.has("e")) history.replaceState(null, "", location.pathname + (params.has("emulator") ? "?emulator=1" : ""));
+  if (params.has("g") || params.has("e")) history.replaceState(null, "", pageHref());
 
   clear(app);
   const guest = loadGuest();
@@ -115,7 +136,8 @@ async function init() {
 // Published later programs with no matching line are listed too, so none go missing.
 function comingUpList(next, later) {
   const key = (t) => String(t || "").toLowerCase().replace(/&/g, " and ").replace(/[^a-z0-9]+/g, "");
-  const lines = (Array.isArray(settings.comingUp) ? settings.comingUp : []).map((x) => String(x).trim()).filter(Boolean);
+  const src = pageSeries === "special" ? settings.comingUpSpecial : settings.comingUp;
+  const lines = (Array.isArray(src) ? src : []).map((x) => String(x).trim()).filter(Boolean);
   const used = new Set();
   const items = [];
   for (const line of lines) {
@@ -514,10 +536,16 @@ function confirmation(e, d, rsvpId, zoomLink) {
 
 async function showManage(rsvpId, token) {
   const call = (data) => httpsCallable(functions, "manageRsvp")({ rsvpId, token, ...data });
-  const home = h("p", { class: "center" }, h("a", { href: location.pathname + (params.has("emulator") ? "?emulator=1" : "") }, "See all programs"));
+  const homeLink = h("a", { href: pageHref() }, "See all programs");
+  const home = h("p", { class: "center" }, homeLink);
   let info;
   try {
     info = (await call({ action: "get" })).data;
+    if (info.event && info.event.series === "special") {
+      pageSeries = "special";
+      homeLink.href = pageHref();
+      specialHeader();
+    }
   } catch (e) {
     clear(app).append(h("article", { class: "event-card" }, h("div", { class: "event-body" },
       h("h3", { class: "event-title" }, "Change your RSVP"), h("p", {}, e.message || "This link isn't valid."))), home);

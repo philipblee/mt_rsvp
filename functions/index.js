@@ -313,6 +313,7 @@ exports.manageRsvp = onCall({ secrets: MAIL_SECRETS }, async (req) => {
       event: {
         id: r.eventId, title: ev.title || "", theme: ev.theme || "", location: ev.location || "",
         startsAt: t.doors.getTime(), zoomStartsAt: t.zoom.getTime(), zoomEnabled: !!ev.zoomEnabled,
+        series: ev.series === "special" ? "special" : "music",
       },
     };
   }
@@ -363,7 +364,8 @@ exports.sendInvites = onCall({ secrets: MAIL_SECRETS, timeoutSeconds: 540 }, asy
       inPerson: inviteUrl(settings, { token, eventId, mode: "in-person" }),
       zoom: ev.zoomEnabled ? inviteUrl(settings, { token, eventId, mode: "zoom" }) : null,
       decline: token ? inviteUrl(settings, { token, eventId, mode: "decline" }) : null,
-      page: siteUrl(settings),
+      // v1.39: a special program's invite points to the Special Programs page.
+      page: siteUrl(settings) + (ev.series === "special" ? "?series=special" : ""),
     };
     const unsubscribeUrl = unsubUrl(to, secret);
     const msg = buildInvite({ ev, person, settings, links, unsubscribeUrl });

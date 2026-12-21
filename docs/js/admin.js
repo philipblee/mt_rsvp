@@ -355,6 +355,10 @@ async function showEvent(id, opts = {}) {
   // ---- Images
   const imgWrap = h("div", { class: "images" });
   const fileInput = h("input", { type: "file", accept: "image/*", multiple: true });
+  fileInput.style.display = "none";
+  // v1.39: a clear button instead of the bare browser file picker.
+  const imgPick = h("button", { class: "btn", type: "button" }, "Upload cover photo");
+  imgPick.addEventListener("click", () => fileInput.click());
   const uploadMsg = h("p", { class: "small muted" });
   // For an existing event, photo changes save right away, so a replaced flyer can't be lost by forgetting "Save".
   async function persistImages(note) {
@@ -369,6 +373,7 @@ async function showEvent(id, opts = {}) {
   }
   function renderImages() {
     clear(imgWrap);
+    imgPick.textContent = images.length ? "Add more photos" : "Upload cover photo";
     images.forEach((im, i) => {
       const cover = h("label", { class: "check small" }, h("input", { type: "radio", name: "cover", checked: !!im.isCover }), "Cover");
       cover.querySelector("input").addEventListener("change", () => { images.forEach((x, j) => (x.isCover = j === i)); persistImages("Cover photo changed."); });
@@ -555,9 +560,9 @@ async function showEvent(id, opts = {}) {
       lbl("Description", f.description, "Formatting: **bold**, *italic*, - bullet, [link text](https://…). Blank line = new paragraph."),
       mdPreview(f.description),
       lbl("Zoom link (private, never shown publicly)", f.zoomLink, "Leave blank to hide the Zoom option."),
-      h("h3", {}, "Images"),
-      h("p", { class: "small muted" }, "Only use photos you took and are comfortable making public."),
-      imgWrap, fileInput, uploadMsg,
+      h("h3", {}, "Cover photo and images"),
+      h("p", { class: "small muted" }, "Pick a photo or flyer from your computer (JPG or PNG). The first one becomes the cover; tick Cover on another to switch. Only use images you're comfortable making public."),
+      imgWrap, h("div", { class: "btn-row" }, imgPick, fileInput), uploadMsg,
       h("h3", {}, "Preview clip"),
       h("p", { class: "small muted" }, "Optional. One short video (MP4) or audio (MP3) clip, about 15 seconds. Guests see a player on the event and tap to play; it never plays by itself. Uploading a new one replaces the old one."),
       previewBox, h("div", { class: "btn-row" }, previewPick, previewFile), previewMsg,
@@ -2037,19 +2042,29 @@ function showSettings() {
     try { await setDoc(doc(db, "settings", "site"), data, { merge: true }); settings = { ...settings, ...data }; msg.className = "small ok-note"; msg.textContent = "Saved."; }
     catch (e) { msg.className = "small error"; msg.textContent = e.message; }
   });
-  // "Coming up" lines for the public page, one future program per line.
+  // "Coming up" lines for the public pages, one future program per line. v1.39: one list per series page.
   const cuText = h("textarea", { rows: 5, placeholder: "February: Romantic Love Songs\nMarch: Simon and Garfunkel" });
   cuText.value = (Array.isArray(settings.comingUp) ? settings.comingUp : []).join("\n");
+  const cuSpecial = h("textarea", { rows: 4, placeholder: "March: Bruce Lee" });
+  cuSpecial.value = (Array.isArray(settings.comingUpSpecial) ? settings.comingUpSpecial : []).join("\n");
   const cuMsg = h("p", { class: "small" });
-  const cuSave = h("button", { class: "btn primary", type: "button" }, "Save Coming up list");
+  const cuSave = h("button", { class: "btn primary", type: "button" }, "Save Coming up lists");
+  const toLines = (ta) => ta.value.split("\n").map((x) => x.trim()).filter(Boolean).slice(0, 24);
   cuSave.addEventListener("click", async () => {
-    const comingUp = cuText.value.split("\n").map((x) => x.trim()).filter(Boolean).slice(0, 24);
-    try { await setDoc(doc(db, "settings", "site"), { comingUp }, { merge: true }); settings = { ...settings, comingUp }; cuMsg.className = "small ok-note"; cuMsg.textContent = "Saved. It's on the public page now."; }
+    const data = { comingUp: toLines(cuText), comingUpSpecial: toLines(cuSpecial) };
+    try { await setDoc(doc(db, "settings", "site"), data, { merge: true }); settings = { ...settings, ...data }; cuMsg.className = "small ok-note"; cuMsg.textContent = "Saved. It's on the public pages now."; }
     catch (e) { cuMsg.className = "small error"; cuMsg.textContent = e.message; }
   });
-  const comingUpPanel = h("div", { class: "panel" }, h("h2", {}, "Coming up (public page)"),
+  let siteBase = settings.siteUrl || DEFAULTS.siteUrl;
+  if (USE_EMULATOR) siteBase = new URL("../", location.href).href;
+  const specialUrl = siteBase + "?series=special";
+  const comingUpPanel = h("div", { class: "panel" }, h("h2", {}, "Coming up (public pages)"),
     h("p", { class: "small muted" }, "One future program per line, shown under the current program. A line becomes a link once you publish a program whose title is in the line (for example a program titled \"Simon and Garfunkel\"). Delete a line when its show is over."),
-    cuText, h("div", { class: "btn-row" }, cuSave), cuMsg);
+    h("h3", {}, seriesName("music", settings)), h("p", { class: "small muted" }, "Main page: ", h("a", { href: siteBase, target: "_blank" }, siteBase)),
+    cuText,
+    h("h3", {}, seriesName("special", settings)), h("p", { class: "small muted" }, "Its own page: ", h("a", { href: specialUrl, target: "_blank" }, specialUrl)),
+    cuSpecial,
+    h("div", { class: "btn-row" }, cuSave), cuMsg);
   const vList = h("ul", { class: "rsvp-list" });
   const vUid = h("input", { placeholder: "Their code (UID)" });
   const vName = h("input", { placeholder: "Name, e.g. Concierge desk" });
